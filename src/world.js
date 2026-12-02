@@ -363,6 +363,16 @@ export class World {
     if (id === 'desierto') this._scatterDesert();
     else if (id === 'selva') this._scatterJungle();
     else this._scatterUrban();
+    // Altura que tapa la vista: terreno o techo de edificio (para el mapa de vista rápida).
+    this.occH = this.H.slice();
+    for (const b of this.buildings) {
+      const ix0 = Math.ceil((b.x0 + HALF) / CELL), ix1 = Math.floor((b.x1 + HALF) / CELL);
+      const iz0 = Math.ceil((b.z0 + HALF) / CELL), iz1 = Math.floor((b.z1 + HALF) / CELL);
+      for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
+        const k = iz * W1 + ix;
+        if (k >= 0 && k < this.occH.length) this.occH[k] = Math.max(this.occH[k], b.y1);
+      }
+    }
     if (this.waterLevel > -1e8) this._water();
     this._flags();
   }
@@ -389,16 +399,21 @@ export class World {
     const n1 = perlin2(s + 1), n2 = perlin2(s + 2), n3 = perlin2(s + 3), n4 = perlin2(s + 4);
     const dirA = this.r() * Math.PI;
     const ca = Math.cos(dirA), sa = Math.sin(dirA);
-    this.edgeBase = 6;
+    this.edgeBase = 44;
     this.mesaFn = (x, z) => smooth(0.17, 0.25, fbm(n4, x / 520, z / 520, 4));
     this.duneFn = (x, z) => smooth(-0.25, 0.35, fbm(n3, x / 800, z / 800, 2));
+    // Las dos zonas quedan más altas que el medio (como dos bordes de una cuenca) y con menos dunas:
+    // así un tirador acostado ve el otro lado desde buena parte de su zona.
     this.hf = (x, z) => {
-      const base = 50 * fbm(n1, x / 1000, z / 1000, 4);
+      const az = Math.abs(z);
+      const base = 30 * fbm(n1, x / 1000, z / 1000, 4);
       const u = (x * ca + z * sa) / 150 + 0.9 * fbm(n2, x / 420, z / 420, 3);
-      const dune = Math.pow(1 - Math.abs(Math.sin(u * Math.PI)), 1.6) * 11 * this.duneFn(x, z);
-      const mesa = this.mesaFn(x, z);
-      const mesaH = 36 + 10 * fbm(n2, x / 200, z / 200, 2);
-      return base + dune * (1 - mesa) + mesa * mesaH + 2.5 * fbm(n1, x / 50, z / 50, 3);
+      const zoneK = smooth(220, 560, az);
+      const dune = Math.pow(1 - Math.abs(Math.sin(u * Math.PI)), 1.6) * 11 * this.duneFn(x, z) * (1 - 0.65 * zoneK);
+      const mesa = this.mesaFn(x, z) * (1 - 0.6 * smooth(500, 250, az));
+      const mesaH = 30 + 8 * fbm(n2, x / 200, z / 200, 2);
+      const rise = 42 * smooth(120, 640, az);
+      return base + dune * (1 - mesa) + mesa * mesaH + rise + 2.5 * fbm(n1, x / 50, z / 50, 3);
     };
     this.grassDensity = (x, z) => 0.15 + 0.2 * smooth(-0.2, 0.4, n3(x / 260, z / 260));
     this.palette = {
@@ -1031,6 +1046,72 @@ export class World {
     return list;
   }
 
+  occAt(x, z) {
+    const fx = clamp((x + HALF) / CELL, 0, N - 1e-6), fz = clamp((z + HALF) / CELL, 0, N - 1e-6);
+    const ix = Math.floor(fx), iz = Math.floor(fz), u = fx - ix, v = fz - iz;
+    const O = this.occH;
+    const a = O[iz * W1 + ix], b = O[iz * W1 + ix + 1], c = O[(iz + 1) * W1 + ix], d = O[(iz + 1) * W1 + ix + 1];
+    return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
+  }
+
+  // Vista rápida (solo terreno y edificios, sin curvatura ni vegetación).
+  fastLos(a, b, step = 8) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+    const L = Math.hypot(dx, dz);
+    const n = Math.max(2, Math.ceil(L / step));
+    for (let i = 1; i < n; i++) {
+      const t = i / n;
+      if (a[1] + dy * t < this.occAt(a[0] + dx * t, a[2] + dz * t) + 0.05) return false;
+    }
+    return true;
+  }
+
+  // En una azotea el tirador se acuesta contra el pretil que mira al enemigo.
+  snapNest(x, z, toward = [0, -680]) {
+    const b = this.roofAt(x, z);
+    if (!b) return { x, z, snapped: false };
+    const cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
+    const dl = Math.hypot(toward[0] - cx, toward[1] - cz) || 1;
+    const d = [(toward[0] - cx) / dl, (toward[1] - cz) / dl];
+    const m = 0.75, e = 1.2;
+    const edges = [
+      { n: [0, -1], x: clamp(x, b.x0 + e, b.x1 - e), z: b.z0 + m },
+      { n: [0, 1], x: clamp(x, b.x0 + e, b.x1 - e), z: b.z1 - m },
+      { n: [1, 0], x: b.x1 - m, z: clamp(z, b.z0 + e, b.z1 - e) },
+      { n: [-1, 0], x: b.x0 + m, z: clamp(z, b.z0 + e, b.z1 - e) },
+    ];
+    edges.sort((p, q) => q.n[0] * d[0] + q.n[1] * d[1] - (p.n[0] * d[0] + p.n[1] * d[1]));
+    return { x: edges[0].x, z: edges[0].z, snapped: true };
+  }
+
+  // Puntos de la zona enemiga donde podría haber un tirador (en la ciudad, al borde de las azoteas).
+  viewTargets() {
+    if (this._targets) return this._targets;
+    const zn = this.enemyZone, out = [];
+    if (this.buildings.length) {
+      // en la ciudad los tiradores se ponen al borde de las azoteas altas que miran al sur
+      const inZone = (b) => { const cz = (b.z0 + b.z1) / 2; return cz > zn.z0 && cz < zn.z1 && b.y1 - b.y0 > 9; };
+      const tall = this.buildings.filter(inZone);
+      const stepN = Math.max(1, Math.floor(tall.length / 78));
+      for (let i = 0; i < tall.length && out.length < 78; i += stepN) {
+        const b = tall[i];
+        const sn = this.snapNest((b.x0 + b.x1) / 2, (b.z0 + b.z1) / 2, [(b.x0 + b.x1) / 2, 700]);
+        out.push([sn.x, this.groundH(sn.x, sn.z) + 0.45, sn.z]);
+      }
+      this._targets = out;
+      return out;
+    }
+    for (let j = 0; j < 6; j++) {
+      for (let i = 0; i < 13; i++) {
+        let x = lerp(zn.x0 + 40, zn.x1 - 40, i / 12), z = lerp(zn.z0 + 40, zn.z1 - 40, j / 5);
+        if (this.roofAt(x, z)) ({ x, z } = this.snapNest(x, z, [x, 700]));
+        out.push([x, this.groundH(x, z) + 0.45, z]);
+      }
+    }
+    this._targets = out;
+    return out;
+  }
+
   // Copias invisibles de lo cercano que solo dibujan en el mapa de sombras.
   nearShadows(x, z, r = 80) {
     if (this.shadowGroup) {
@@ -1162,7 +1243,7 @@ export class World {
   }
 
   // Visibilidad entre dos puntos (marco verdadero): 0 = tapado, 1 = limpio.
-  los(a, b, { step = 4, veg = true } = {}) {
+  los(a, b, { step = 4, veg = true, ignoreNear = null } = {}) {
     const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
     const L = Math.hypot(dx, dy, dz);
     const n = Math.max(2, Math.ceil(L / step));
@@ -1176,6 +1257,8 @@ export class World {
     const list = this._gather(A[0], A[2], Bs[0], Bs[2], []);
     let T = 1;
     for (const c of list) {
+      // lo bajo que está pegado al nido se despeja al instalarse
+      if (ignoreNear && c.low && c.kind !== 'box' && Math.hypot(c.x - ignoreNear[0], c.z - ignoreNear[1]) < 11) continue;
       const hit = segCollider(c, A, Bs);
       if (!hit) continue;
       if (c.solid) {

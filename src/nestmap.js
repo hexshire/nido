@@ -12,6 +12,7 @@ export class NestMap {
     this.hover = null;
     this.base = this._renderBase();
     this._bind();
+    this.computeHeat();
   }
 
   toPx(x, z) { return [((x + HALF) / MAP) * S, ((z + HALF) / MAP) * S]; }
@@ -138,9 +139,95 @@ export class NestMap {
     return x >= zn.x0 && x <= zn.x1 && z >= zn.z0 && z <= zn.z1;
   }
 
-  evaluate(x, z) {
+  // Mapa de calor de vista: en cada celda de 40 m, el mejor de 4 puntos (terreno y edificios).
+  computeHeat() {
+    if (this.w.buildings.length) return this.computeRoofHeat();
+    const w = this.w, zn = w.playerZone, C = 40;
+    const nx = Math.round((zn.x1 - zn.x0) / C), nz = Math.round((zn.z1 - zn.z0) / C);
+    const heat = { nx, nz, C, v: new Float32Array(nx * nz).fill(-1), done: false };
+    this.heat = heat;
+    const targets = w.viewTargets().filter((_, i) => i % 3 === 0);
+    let k = 0;
+    const step = () => {
+      if (this.heat !== heat || !this.cv.isConnected) return;
+      const t0 = performance.now();
+      while (k < nx * nz && performance.now() - t0 < 14) {
+        const i = k % nx, j = Math.floor(k / nx);
+        let best = 0;
+        for (const [ox, oz] of [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]]) {
+          const sn = w.snapNest(zn.x0 + (i + ox) * C, zn.z0 + (j + oz) * C);
+          if (!w.roofAt(sn.x, sn.z) && (w.terrainH(sn.x, sn.z) < w.waterLevel + 0.4 || w.slope(sn.x, sn.z) > 0.7)) continue;
+          const eye = [sn.x, w.groundH(sn.x, sn.z) + 0.32, sn.z];
+          let vis = 0;
+          for (const p of targets) if (w.fastLos(eye, p)) vis++;
+          best = Math.max(best, vis / targets.length);
+        }
+        heat.v[k] = best;
+        k++;
+      }
+      heat.done = k >= nx * nz;
+      this.draw();
+      if (!heat.done) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
+  // En la ciudad: cada azotea de tu zona se pinta verde si desde su borde se ve alguna azotea enemiga.
+  computeRoofHeat() {
+    const w = this.w, zn = w.playerZone;
+    const roofs = w.buildings.filter((b) => {
+      const cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
+      return cx > zn.x0 && cx < zn.x1 && cz > zn.z0 && cz < zn.z1;
+    });
+    const heat = { roofs: roofs.map((b) => ({ b, v: -1 })), done: false };
+    this.heat = heat;
+    const targets = w.viewTargets();
+    let k = 0;
+    const step = () => {
+      if (this.heat !== heat || !this.cv.isConnected) return;
+      const t0 = performance.now();
+      while (k < heat.roofs.length && performance.now() - t0 < 14) {
+        const r = heat.roofs[k];
+        const b = r.b;
+        let best = 0;
+        for (const f of [0.2, 0.5, 0.8]) {
+          const sn = w.snapNest(lerp(b.x0, b.x1, f), lerp(b.z0, b.z1, f));
+          const eye = [sn.x, w.groundH(sn.x, sn.z) + 0.32, sn.z];
+          let vis = 0;
+          for (const p of targets) if (w.fastLos(eye, p)) vis++;
+          best = Math.max(best, vis / targets.length);
+        }
+        r.v = best;
+        k++;
+      }
+      heat.done = k >= heat.roofs.length;
+      this.draw();
+      if (!heat.done) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
+  evaluate(x0, z0) {
     const w = this.w;
-    if (!this.inZone(x, z)) return { ok: false, x, z, reason: 'Elegí un punto dentro de tu zona (el recuadro de abajo).' };
+    if (!this.inZone(x0, z0)) return { ok: false, x: x0, z: z0, reason: 'Elegí un punto dentro de tu zona (el recuadro de abajo).' };
+    let sn = w.snapNest(x0, z0);
+    if (sn.snapped) {
+      // sobre el pretil, el tirador busca el tramo desde donde ve más
+      const b = w.roofAt(sn.x, sn.z), targets = w.viewTargets();
+      const score = (p) => {
+        const e = [p.x, w.groundH(p.x, p.z) + 0.32, p.z];
+        let v = 0;
+        for (const t of targets) if (w.fastLos(e, t)) v++;
+        return v;
+      };
+      let bs = score(sn);
+      for (const f of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+        const c = w.snapNest(lerp(b.x0, b.x1, f), lerp(b.z0, b.z1, f));
+        const s = score(c);
+        if (s > bs) { sn = c; bs = s; }
+      }
+    }
+    const x = sn.x, z = sn.z;
     const roof = w.roofAt(x, z);
     const gnd = w.groundH(x, z);
     if (!roof && w.terrainH(x, z) < w.waterLevel + 0.4) return { ok: false, x, z, reason: 'Ahí hay agua.' };
@@ -150,15 +237,11 @@ export class NestMap {
     const zn = w.enemyZone;
     const pts = [];
     let vis = 0;
-    for (let j = 0; j < 6; j++) {
-      for (let i = 0; i < 13; i++) {
-        const px = lerp(zn.x0 + 40, zn.x1 - 40, i / 12), pz = lerp(zn.z0 + 40, zn.z1 - 40, j / 5);
-        const p = [px, w.groundH(px, pz) + 0.5, pz];
-        const T = w.los(eye, p, { step: 5 });
-        const ok = T > 0.25;
-        if (ok) vis++;
-        pts.push([px, pz, ok]);
-      }
+    for (const p of w.viewTargets()) {
+      const T = w.los(eye, p, { step: 5, ignoreNear: [x, z] });
+      const ok = T > 0.25;
+      if (ok) vis++;
+      pts.push([p[0], p[2], ok]);
     }
     const cover = w.coverAt(x, z);
     let behindHigher = 0;
@@ -169,7 +252,7 @@ export class NestMap {
     let enemyMean = 0, n = 0;
     for (const p of pts) { enemyMean += w.groundH(p[0], p[1]); n++; }
     enemyMean /= n;
-    return { ok: true, x, z, gnd, roof: !!roof, cover, viewPct: vis / pts.length, pts, skyline, elevAdv: gnd - enemyMean, nearest: Math.abs(z - zn.z1) };
+    return { ok: true, x, z, gnd, roof: !!roof, snapped: sn.snapped, cover, viewPct: vis / pts.length, pts, skyline, elevAdv: gnd - enemyMean, nearest: Math.abs(z - zn.z1) };
   }
 
   _solidAt(x, y, z) {
@@ -194,6 +277,26 @@ export class NestMap {
     x.setTransform(k, 0, 0, k, 0, 0);
     x.drawImage(this.base, 0, 0);
     const w = this.w;
+    // dónde hay vista a la zona enemiga
+    if (this.heat && this.heat.roofs) {
+      for (const r of this.heat.roofs) {
+        if (r.v <= 0) continue;
+        const [px, py] = this.toPx(r.b.x0, r.b.z0), [qx, qy] = this.toPx(r.b.x1, r.b.z1);
+        x.fillStyle = `rgba(112, 214, 92, ${0.35 + 0.5 * Math.min(1, r.v * 3)})`;
+        x.fillRect(px, py, qx - px, qy - py);
+      }
+    } else if (this.heat) {
+      const h = this.heat, zn = w.playerZone, cs = (h.C / MAP) * S;
+      for (let j = 0; j < h.nz; j++) {
+        for (let i = 0; i < h.nx; i++) {
+          const v = h.v[j * h.nx + i];
+          if (v <= 0) continue;
+          const [px, py] = this.toPx(zn.x0 + i * h.C, zn.z0 + j * h.C);
+          x.fillStyle = `rgba(112, 214, 92, ${0.1 + 0.38 * Math.min(1, v * 2.2)})`;
+          x.fillRect(px, py, cs + 0.4, cs + 0.4);
+        }
+      }
+    }
     // zona enemiga
     const [e0x, e0y] = this.toPx(w.enemyZone.x0, w.enemyZone.z0), [e1x, e1y] = this.toPx(w.enemyZone.x1, w.enemyZone.z1);
     x.save();
@@ -213,11 +316,14 @@ export class NestMap {
     x.font = '600 13px "Barlow Condensed", "Arial Narrow", sans-serif';
     x.fillStyle = 'rgba(25,22,18,0.75)';
     x.fillRect(e0x + 6, e0y + 6, 238, 20);
-    x.fillRect(p0x + 6, p1y - 26, 186, 20);
+    x.fillRect(p0x + 6, p1y - 26, 382, 20);
     x.fillStyle = '#f0b4a4';
     x.fillText('ZONA ENEMIGA · POSICIONES DESCONOCIDAS', e0x + 12, e0y + 21);
     x.fillStyle = '#f3cf8e';
     x.fillText('TU ZONA · ELEGÍ EL NIDO ACÁ', p0x + 12, p1y - 11);
+    x.fillStyle = '#9fe08a';
+    const done = !this.heat || this.heat.done;
+    x.fillText(done ? 'VERDE = DESDE AHÍ SE VE LA ZONA ENEMIGA' : 'CALCULANDO DESDE DÓNDE SE VE…', p0x + 172, p1y - 11);
 
     // norte, escala, sol y viento
     x.fillStyle = 'rgba(25,22,18,0.78)';

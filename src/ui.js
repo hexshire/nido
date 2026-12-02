@@ -254,12 +254,12 @@ function matchWord(m) {
 export function nestInfo(G, sel, onConfirm) {
   const box = $('#nest-info');
   const intro = `<div class="stat-group"><span class="label">Cómo elegir</span>
-    <div class="note">Hacé clic dentro de tu zona. Buscá vista a la zona enemiga (puntos verdes), matas o rocas alrededor y terreno más alto detrás tuyo, así no quedás recortado contra el cielo. Una vez instalado te podés reacomodar solo unos metros.</div></div>`;
+    <div class="note">Hacé clic en una parte verde de tu zona: desde ahí se ve la zona enemiga. Buscá también matas o rocas alrededor y terreno más alto detrás tuyo, así no quedás recortado contra el cielo. En la ciudad, subite a una azotea. Una vez instalado te podés reacomodar solo unos metros.</div></div>`;
   if (!sel) { box.innerHTML = intro; return; }
   if (!sel.ok) { box.innerHTML = intro + `<div class="warn">${esc(sel.reason)}</div>`; return; }
   const pct = Math.round(sel.viewPct * 100);
   const coverW = sel.cover > 0.55 ? ['Buena', 'good'] : sel.cover > 0.3 ? ['Regular', 'mid'] : ['Poca', 'bad'];
-  const canGo = sel.viewPct >= 0.04;
+  const canGo = sel.viewPct > 0;
   box.innerHTML = intro + `<div class="stat-group"><span class="label">Este punto</span>
     <div class="stat"><span>Altura</span><span class="v">${fmtInt(sel.gnd)} m${sel.roof ? ' · azotea' : ''}</span></div>
     <div class="stat"><span>Respecto de la zona enemiga</span><span class="v">${sel.elevAdv >= 0 ? '+' : ''}${fmtInt(sel.elevAdv)} m</span></div>
@@ -268,7 +268,8 @@ export function nestInfo(G, sel, onConfirm) {
     <div class="stat"><span>Silueta contra el cielo</span><span class="v ${sel.skyline ? 'bad' : 'good'}">${sel.skyline ? 'Riesgo alto' : 'Riesgo bajo'}</span></div>
     <div class="stat"><span>Hasta el borde enemigo</span><span class="v">${fmtInt(sel.nearest)} m</span></div>
   </div>
-  ${canGo ? '' : '<div class="warn">Desde acá no ves la zona enemiga.</div>'}
+  ${sel.snapped ? '<div class="note">En la azotea te acostás contra el pretil que mira al enemigo.</div>' : ''}
+  ${!canGo ? '<div class="warn">Desde acá no ves la zona enemiga. Probá en una parte verde del mapa.</div>' : sel.viewPct < 0.1 ? '<div class="note">Ves poco de la zona enemiga: puede que algún tirador no tenga cómo verte, y vos tampoco a él.</div>' : ''}
   <button class="btn primary" id="nest-go" ${canGo ? '' : 'disabled'}>Instalar el nido acá</button>`;
   const go = $('#nest-go');
   if (go) go.onclick = () => onConfirm(sel);
