@@ -12,6 +12,10 @@ import { drawReticle, drawBinoReticle } from './reticle.js';
 import { NestMap } from './nestmap.js';
 import * as UI from './ui.js';
 import { rng, gauss, clamp, smooth, lerp } from './noise.js';
+import { Tutorial, findTutorialLayout } from './tutorial.js';
+
+// El tutorial usa siempre las mismas condiciones y el rifle de fábrica.
+const TUT = { biome: 'desierto', time: 'manana', diff: 'asistida', enemies: 0 };
 
 const $ = UI.$;
 const MIL = 0.001;
@@ -39,6 +43,8 @@ const G = {
   sunDir: new THREE.Vector3(0, 1, 0),
   sens: 1,
   rand: Math.random,
+  tutorialMode: false,
+  extraTargets: [],
   saveSettings() { store.set('nido-settings', this.settings); },
   saveBuild() { store.set('nido-build', this.build); },
 };
@@ -302,8 +308,10 @@ class Player {
 }
 
 // ---------- flujo de pantallas ----------
+const cfg = () => (G.tutorialMode ? TUT : G.settings);
+
 function computeAtm() {
-  const s = G.settings;
+  const s = cfg();
   G.biome = BIOMES[s.biome];
   G.tod = TIMES[s.time];
   G.diff = DIFFICULTIES[s.diff];
@@ -318,6 +326,7 @@ const armory = new UI.Armory(G, {
 });
 
 function goArmory() {
+  G.tutorialMode = false;
   G.sound.start();
   computeAtm();
   UI.show('armory');
@@ -331,16 +340,16 @@ function disposeGroup(g) {
   });
 }
 
-async function prepareWorld() {
+async function prepareWorld(seed = null) {
   computeAtm();
-  const key = `${G.settings.biome}|${G.settings.time}`;
+  const key = `${cfg().biome}|${cfg().time}|${seed ?? 'azar'}`;
   if (G.world && G.worldKey === key) return;
   UI.show('loading');
   $('#load-text').textContent = `Generando ${G.biome.name.toLowerCase()}…`;
   await new Promise((r) => setTimeout(r, 40));
   cleanupMission();
   if (G.world) { scene.remove(G.world.group); disposeGroup(G.world.group); }
-  G.seed = Math.floor(Math.random() * 1e6);
+  G.seed = seed ?? Math.floor(Math.random() * 1e6);
   G.rand = rng(G.seed + 11);
   G.world = new World(G.biome, G.seed);
   scene.add(G.world.group);
@@ -374,6 +383,7 @@ function setupSky() {
 }
 
 async function openNest() {
+  G.tutorialMode = false;
   await prepareWorld();
   cleanupMission();
   G.world.setCurve(0, 0, false);
@@ -393,6 +403,8 @@ async function openNest() {
 }
 
 function cleanupMission() {
+  if (G.tutorial) { G.tutorial.dispose(); G.tutorial = null; }
+  G.extraTargets = [];
   for (const e of G.enemies) e.dispose();
   G.enemies = [];
   if (G.fx) G.fx.dispose();
@@ -410,7 +422,7 @@ function cleanupMission() {
   if (document.pointerLockElement) document.exitPointerLock();
 }
 
-function placeNest(sel) {
+function placeNest(sel, layout = null) {
   cleanupMission();
   G.nestSel = sel;
   const w = G.world;
@@ -432,16 +444,16 @@ function placeNest(sel) {
       return [v[0], 0, v[1]];
     },
   });
-  G.stats = rifleStats(G.build, G.atm);
+  G.stats = rifleStats(layout ? normalizeBuild({ ...DEFAULT_BUILD }) : G.build, G.atm);
   G.time = 0;
   G.score = { shots: 0, hits: 0, kills: 0, longest: 0, firstRound: 0 };
   G.shotsSinceKill = 0;
   G.dope = null;
   G.fx = new FX(scene);
   G.player = new Player(x, z, sel.gnd, yaw);
-  w.clearLane(x, z, yaw, 10);
-  const spots = pickEnemySpots(G, G.settings.enemies);
-  if (!spots.length) {
+  w.clearLane(x, z, yaw, 20);
+  const spots = layout ? [] : pickEnemySpots(G, cfg().enemies);
+  if (!spots.length && !layout) {
     w.setCurve(0, 0, false);
     U.uInvTwoR.value = 0;
     UI.show('nest');
@@ -450,7 +462,7 @@ function placeNest(sel) {
   }
   for (const s of spots) w.clearLane(s.x, s.z, s.yaw, 6);
   w.addGrass([
-    { x, z, radius: 32, count: 3200, lane: yaw, laneLen: 11, clear: 0.9, boost: 0.25 },
+    { x, z, radius: 32, count: 3200, lane: yaw, laneLen: 50, laneHalf: 0.85, clear: 0.9, boost: 0.25 },
     ...spots.map((s) => ({ x: s.x, z: s.z, radius: 9, count: 420, lane: s.yaw, laneLen: 5, clear: 0.6, boost: 0.5 })),
   ]);
   G.enemies = spots.map((s, i) => new Enemy(G, s, i));
@@ -475,6 +487,11 @@ function placeNest(sel) {
   $('#hud').hidden = false;
   $('#clickto').hidden = G.noLock;
   G.sound.start();
+  $('#p-nest').hidden = !!layout;
+  if (layout) {
+    G.tutorial = new Tutorial(G, layout, { finish: finishTutorial, windOn: tutorialWind, markFlags: tutorialFlags });
+    return;
+  }
   UI.log(`Nido instalado. ${spots.length} ${spots.length === 1 ? 'tirador enemigo' : 'tiradores enemigos'} en la zona norte. H: controles.`);
   if (spots.length < G.settings.enemies) UI.log('Hay menos tiradores de los pedidos: no todos encontraron vista a tu nido.');
   if (G.player.skylineRisk) UI.log('Ojo: desde algún punto enemigo quedás recortado contra el cielo.', 'warn');
@@ -493,6 +510,71 @@ function finish(out) {
   });
 }
 
+// ---------- tutorial ----------
+async function startTutorial() {
+  G.sound.start();
+  G.tutorialMode = true;
+  await prepareWorld(4127);
+  G.world.setCurve(0, 0, false);
+  U.uInvTwoR.value = 0;
+  let layout = findTutorialLayout(G.world);
+  for (let s = 4128; !layout && s < 4140; s++) {
+    await prepareWorld(s);
+    G.world.setCurve(0, 0, false);
+    layout = findTutorialLayout(G.world);
+  }
+  if (!layout) { UI.show('menu'); G.tutorialMode = false; return; }
+  // sin viento al principio: se levanta a mitad del tutorial
+  G.wind.base = 0;
+  G.wind.gust = 0;
+  G.wind.applyUniforms();
+  G.tutLayout = layout;
+  placeNest(layout.nest, layout);
+}
+
+function tutorialWind() {
+  const w = G.wind;
+  w.base = 4.5;
+  w.toRad = G.player.nestYaw + Math.PI / 2; // viene de las 9: empuja la bala a la derecha
+  w.gust = 0.08;
+  w.varK = 0.35;
+  w.applyUniforms();
+  UI.log('Se levantó viento de la izquierda.', 'warn');
+}
+
+function tutorialFlags() {
+  const P = G.player, pe = P.eyeTrue();
+  const list = [];
+  for (const f of G.world.flags) {
+    let rel = Math.atan2(f.x - pe[0], -(f.z - pe[2])) - P.nestYaw;
+    rel = Math.atan2(Math.sin(rel), Math.cos(rel));
+    const d = Math.hypot(f.x - pe[0], f.z - pe[2]);
+    if (Math.abs(rel) > 0.7 || d > 1300) continue;
+    const top = [f.x, G.world.toTrueY(f.x, f.grp.position.y + 3.6, f.z), f.z];
+    if (G.world.los(pe, top, { ignoreNear: [P.x, P.z] }) < 0.3) continue;
+    list.push({ p: top, d });
+  }
+  list.sort((a, b) => a.d - b.d);
+  const pick = list.slice(0, 3);
+  G.marks = pick.map((f) => ({ p: [f.p[0], f.p[1] + 1.2, f.p[2]], label: `banderín · ${UI.fmtInt(f.d)} m` }));
+  return pick.map((f) => f.p);
+}
+
+function finishTutorial() {
+  G.phase = 'end';
+  if (document.pointerLockElement) document.exitPointerLock();
+  $('#hud').hidden = true;
+  UI.show('results');
+  const acc = G.score.shots ? Math.round((G.score.hits / G.score.shots) * 100) : 0;
+  $('#results-card').innerHTML = `<span class="label">Escuela de tiro</span>
+    <h2>Aprobaste</h2>
+    <p class="fine">Le pegaste a 300, 600 y 900 metros. En una misión de verdad el proceso es el mismo: medir, hacer foco, cargar la torreta, leer el viento, respirar y disparar. La diferencia es que el blanco se esconde y te devuelve el fuego.</p>
+    <div class="res-grid"><div><span class="label">Disparos</span><b>${G.score.shots}</b></div><div><span class="label">Impactos</span><b>${G.extraTargets.reduce((n, p) => n + p.hits, 0)}</b></div><div><span class="label">Tiempo</span><b>${String(Math.floor(G.time / 60)).padStart(2, '0')}:${String(Math.floor(G.time) % 60).padStart(2, '0')}</b></div></div>
+    <div class="row"><button class="btn primary" id="t-play">Ir a una misión</button><button class="btn" id="t-again">Repetir el tutorial</button></div>`;
+  $('#t-play').onclick = () => { cleanupMission(); G.tutorialMode = false; UI.show('menu'); };
+  $('#t-again').onclick = () => startTutorial();
+}
+
 function pause(on) {
   if (G.phase !== 'play' || G.ending) return;
   G.paused = on;
@@ -504,7 +586,7 @@ $('#p-resume').onclick = () => pause(false);
 $('#p-help').onclick = () => { pause(false); toggleHelp(true); };
 $('#p-mute').onclick = () => { const m = G.sound.toggleMute(); $('#p-mute').textContent = `Sonido: ${m ? 'no' : 'sí'}`; };
 $('#p-nest').onclick = () => { G.paused = false; openNest(); };
-$('#p-menu').onclick = () => { G.paused = false; cleanupMission(); UI.show('menu'); };
+$('#p-menu').onclick = () => { G.paused = false; cleanupMission(); G.tutorialMode = false; UI.show('menu'); };
 $('#nest-back').onclick = () => goArmory();
 
 // ---------- disparos ----------
@@ -607,6 +689,10 @@ function updateShots(dt) {
           const d = Math.hypot(b[0] - c[0], G.world.toSurfY(b[0], b[1], b[2]) - c[1], b[2] - c[2]);
           if (d < s.minE[idx]) s.minE[idx] = d;
         });
+        for (const tg of G.extraTargets) {
+          const t = tg.hitTest(a, b, s);
+          if (t != null && t < tHit) { tHit = t; target = tg; }
+        }
       } else if (P.alive) {
         const t = hitCapsules(caps, a, b);
         if (t != null && t < tHit) { tHit = t; target = 'player'; }
@@ -629,6 +715,7 @@ function updateShots(dt) {
       if (s.shot.t > 9 || s.shot.speed < 60) { s.shot.alive = false; break; }
     }
     if (!s.shot.alive) {
+      if (s.owner === 'player' && G.tutorial) G.tutorial.onShotEnd(s);
       if (s.owner === 'player' && s.minE) {
         s.minE.forEach((d, idx) => { const e = G.enemies[idx]; if (e && !e.dead && d < 4) e.onNearMiss(d); });
       }
@@ -639,6 +726,14 @@ function updateShots(dt) {
 
 function impact(s, p, hit, target) {
   s.shot.alive = false;
+  s.impact = p;
+  if (target && target.isPlate) {
+    s.hitPlate = target.i;
+    G.score.hits++;
+    G.fx.puff(p, { color: 0xfff2d0, size: 0.5, life: 0.7, opacity: 0.9, grow: 1.6, rise: 0.1 });
+    if (G.tutorial) G.tutorial.onPlateHit(target);
+    return;
+  }
   const P = G.player;
   const pe = P.eyeTrue();
   const dPlayer = Math.hypot(p[0] - pe[0], p[1] - pe[1], p[2] - pe[2]);
@@ -704,7 +799,7 @@ function rangeAlong(maxD) {
   const { o, d } = viewRay();
   let best = G.world.raycast(o, d, maxD);
   const far = [o[0] + d[0] * maxD, o[1] + d[1] * maxD, o[2] + d[2] * maxD];
-  for (const e of G.enemies) {
+  for (const e of [...G.enemies, ...G.extraTargets]) {
     const s = e.hitTest(o, far);
     if (s != null) {
       const dist = s * maxD;
@@ -808,6 +903,7 @@ addEventListener('keydown', (e) => {
     case 'KeyH': toggleHelp(); break;
     case 'KeyM': G.sound.toggleMute(); break;
     case 'Enter': applyCalc(); break;
+    case 'Space': if (G.tutorial) G.tutorial.next(); break;
     default: break;
   }
 });
@@ -885,6 +981,7 @@ function update(dt) {
     for (const e of G.enemies) e.think(0.1);
   }
   updateShots(dt);
+  if (G.tutorial) G.tutorial.update(dt);
   for (const e of G.enemies) e.updateVisual(dt, camera);
   G.fx.update(dt);
   G.world.updateFlags(G.wind, G.time);
@@ -978,7 +1075,8 @@ function drawOverlay() {
     octx.strokeStyle = '#e3a649';
     octx.lineWidth = 1.5;
     octx.beginPath(); octx.moveTo(x, y - s); octx.lineTo(x + s, y); octx.lineTo(x, y + s); octx.lineTo(x - s, y); octx.closePath(); octx.stroke();
-    if (m.dist) { octx.fillStyle = '#e3a649'; octx.fillText(`${UI.fmtInt(m.dist)} m`, x + s + 3, y + 4); }
+    const lab = m.label ?? (m.dist ? `${UI.fmtInt(m.dist)} m` : null);
+    if (lab) { octx.fillStyle = '#e3a649'; octx.fillText(lab, x + s + 3, y + 4); }
   }
 }
 
@@ -1003,6 +1101,7 @@ function frame(now) {
 // ---------- inicio ----------
 UI.topoBackground();
 UI.initMenu(G, goArmory);
+$('#go-tutorial').onclick = () => startTutorial();
 UI.show('menu');
 requestAnimationFrame(frame);
 
@@ -1016,5 +1115,5 @@ G.debug = {
     P.yaw = Math.atan2(c[0] - pe[0], -(c[2] - pe[2]));
     P.pitch = Math.atan2(G.world.toTrueY(c[0], c[1], c[2]) - pe[1], Math.hypot(c[0] - pe[0], c[2] - pe[2]));
   },
-  goArmory, openNest,
+  goArmory, openNest, startTutorial,
 };

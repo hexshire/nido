@@ -306,8 +306,9 @@ export function updateHud(G) {
     <div><span class="k">Rumbo</span> ${fmtInt(deg(P.yaw))}° · <span class="k">incl</span> ${fmt((P.pitch * 180) / Math.PI, 1)}°</div>`;
   const alive = G.enemies.filter((e) => !e.dead).length;
   const t = Math.floor(G.time);
-  $('#mission').innerHTML = `<div class="t">Misión</div>
-    <div><span class="k">Tiradores</span> ${alive} de ${G.enemies.length} activos</div>
+  const plates = G.extraTargets.filter((p) => p.hits > 0).length;
+  $('#mission').innerHTML = `<div class="t">${G.tutorial ? 'Escuela de tiro' : 'Misión'}</div>
+    <div>${G.tutorial ? `<span class="k">Placas</span> ${plates} de 3 con impacto` : `<span class="k">Tiradores</span> ${alive} de ${G.enemies.length} activos`}</div>
     <div><span class="k">Tiempo</span> ${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}</div>
     <div><span class="k">Disparos</span> ${G.score.shots} · <span class="k">impactos</span> ${G.score.hits}</div>`;
   const unit = st.scope.unit;

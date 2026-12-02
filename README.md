@@ -8,6 +8,8 @@ Se juega con mouse y teclado.
 
 ## Cómo se juega
 
+Si es tu primera vez, empezá por la **Escuela de tiro** (botón en el menú): una misión guiada, sin enemigos, con placas de acero a 300, 600 y 900 m. Te enseña la mira, el telémetro, el foco, la caída de la bala y a leer el viento con el Kestrel, los banderines y el espejismo. Si errás, te dice cuántos clics corregir.
+
 1. Elegís terreno (desierto, selva o ciudad en ruinas), hora, dificultad y cuántos tiradores enemigos.
 2. En la armería armás el rifle: plataforma, largo de cañón, munición, culata, apoyo, freno o supresor, mira, riel, killflash, telémetro y camuflaje. Cada pieza cambia la balística, el peso, el retroceso y cuánto te delata.
 3. En el mapa topográfico elegís el nido. El mapa te muestra qué parte de la zona enemiga ves, cuánta cobertura tenés y si quedás recortado contra el cielo.
@@ -48,6 +50,7 @@ En dificultad asistida tenés una calculadora balística. En realista, una tarje
 | C | Acostado o sentado |
 | R | Recargar |
 | M | Sonido |
+| Espacio | Seguir (en el tutorial) |
 | Esc | Pausa |
 
 ## Correrlo en tu compu

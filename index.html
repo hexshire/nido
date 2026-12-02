@@ -130,6 +130,14 @@ legend { padding: 0 6px; }
 #calc th:first-child, #calc td:first-child { text-align: left; }
 #calc th { color: var(--dust); font-weight: 500; font-size: 11px; }
 #calc .big { font-size: 22px; color: var(--bone); }
+#tut { right: max(12px, env(safe-area-inset-right, 0px)); width: min(340px, 40vw); font-family: var(--ui); font-size: 16px; line-height: 1.4; border-color: var(--brass-dim); background: rgba(22, 20, 15, 0.9); top: 112px; }
+#tut h3 { font-size: 21px; font-weight: 700; letter-spacing: 0.01em; margin: 2px 0 6px; color: var(--bone); }
+#tut p { margin: 0 0 8px; color: #ddd5c3; }
+#tut b { color: var(--brass); font-weight: 600; }
+#tut kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--line); border-bottom-width: 2px; padding: 0 5px; border-radius: 3px; background: var(--ink-2); color: var(--bone); white-space: nowrap; }
+#tut .tut-miss { color: #f4c9a0; border-left: 2px solid var(--signal); padding-left: 8px; }
+#tut .tut-ok { color: var(--olive); font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; font-size: 14px; }
+#tut .tut-go, #tut .tut-hint { color: var(--dust); font-size: 14px; }
 #help { left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(640px, 92vw); font-family: var(--ui); font-size: 15px; }
 .keys { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; }
 .bar-mini { display: inline-block; width: 90px; height: 6px; background: var(--ink-3); border-radius: 3px; vertical-align: middle; overflow: hidden; }
@@ -163,6 +171,7 @@ legend { padding: 0 6px; }
   <div id="log"></div>
   <div id="calc" class="panel" hidden></div>
   <div id="help" class="panel" hidden></div>
+  <div id="tut" class="panel" hidden></div>
   <div id="clickto" hidden>Hacé clic para tomar el rifle</div>
 </div>
 
@@ -181,7 +190,8 @@ legend { padding: 0 6px; }
     </div>
     <div class="menu-actions">
       <button class="btn primary" id="go-armory">Armería →</button>
-      <p class="fine">Se juega con mouse y teclado. <kbd>H</kbd> muestra los controles durante la partida.</p>
+      <button class="btn" id="go-tutorial">Escuela de tiro (tutorial)</button>
+      <p class="fine">¿Primera vez? Empezá por la escuela de tiro: te enseña paso a paso a medir, apuntar y leer el viento. Se juega con mouse y teclado.</p>
     </div>
   </div>
 </section>

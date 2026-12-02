@@ -1029,7 +1029,7 @@ export class World {
         if (s.lane != null && d < s.laneLen) {
           let rel = Math.atan2(x - s.x, -(z - s.z)) - s.lane;
           rel = Math.atan2(Math.sin(rel), Math.cos(rel));
-          if (Math.abs(rel) < 0.42 && d > 0.6) continue;
+          if (Math.abs(rel) < (s.laneHalf ?? 0.42) && d > 0.6) continue;
         }
         if (d < (s.clear ?? 0.7)) continue;
         if (this.terrainH(x, z) < this.waterLevel + 0.2) continue;
@@ -1142,7 +1142,7 @@ export class World {
   }
 
   // Despeja un "pasillo de tiro" frente al nido (lo que haría el tirador).
-  clearLane(x, z, yaw, len = 9) {
+  clearLane(x, z, yaw, len = 9, half = 0.8) {
     const hide = new THREE.Matrix4().makeScale(0, 0, 0);
     const touched = new Set();
     for (let gz = -1; gz <= 1; gz++) for (let gx = -1; gx <= 1; gx++) {
@@ -1154,7 +1154,7 @@ export class World {
         const d = Math.hypot(dx, dz);
         let rel = Math.atan2(dx, -dz) - yaw;
         rel = Math.atan2(Math.sin(rel), Math.cos(rel));
-        const inLane = d < len && Math.abs(rel) < 0.45 + c.r / Math.max(1, d);
+        const inLane = d < len && Math.abs(rel) < half + c.r / Math.max(1, d);
         if (d < 1.3 + c.r || inLane) {
           c.dead = true;
           if (c.mesh) { c.mesh.setMatrixAt(c.idx, hide); touched.add(c.mesh); }
@@ -1258,7 +1258,7 @@ export class World {
     let T = 1;
     for (const c of list) {
       // lo bajo que está pegado al nido se despeja al instalarse
-      if (ignoreNear && c.low && c.kind !== 'box' && Math.hypot(c.x - ignoreNear[0], c.z - ignoreNear[1]) < 11) continue;
+      if (ignoreNear && c.low && c.kind !== 'box' && Math.hypot(c.x - ignoreNear[0], c.z - ignoreNear[1]) < 20) continue;
       const hit = segCollider(c, A, Bs);
       if (!hit) continue;
       if (c.solid) {
