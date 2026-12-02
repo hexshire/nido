@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+</head>
+<body>
+<!--ARTIFACT-START-->
+<title>Nido</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&family=Saira+Stencil+One&display=swap">
+<style>
+/* Pantallas completas sobre un mapa topográfico; en juego, paneles de instrumento en las esquinas. */
+:root {
+  --ink: #15171a;
+  --ink-2: #1e2122;
+  --ink-3: #272b2b;
+  --line: #3a3e39;
+  --bone: #ece5d6;
+  --dust: #a39b88;
+  --brass: #e3a649;
+  --brass-dim: #9c7433;
+  --olive: #93a86c;
+  --signal: #e0614a;
+  --glass: rgba(18, 20, 20, 0.78);
+  --display: "Saira Stencil One", Impact, "Arial Black", sans-serif;
+  --ui: "Barlow Condensed", "Arial Narrow", "Helvetica Neue", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  color-scheme: dark;
+}
+html, body { height: 100%; }
+body { margin: 0; background: var(--ink); color: var(--bone); font-family: var(--ui); font-size: 16px; overflow: hidden; -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; }
+#view, #overlay { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+#overlay { pointer-events: none; }
+
+.screen { position: fixed; inset: 0; overflow-y: auto; padding-block: max(20px, env(safe-area-inset-top, 0px)) 24px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); background: var(--ink); z-index: 20; }
+.screen.dim { background: rgba(10, 11, 12, 0.78); backdrop-filter: blur(3px); }
+.wrap { max-width: 1240px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; position: relative; }
+
+h1, h2, h3 { margin: 0; text-wrap: balance; }
+.label { font-family: var(--ui); text-transform: uppercase; letter-spacing: 0.12em; font-size: 12px; color: var(--dust); font-weight: 600; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+.btn { border: 1px solid var(--line); background: var(--ink-2); padding: 9px 16px; border-radius: 3px; cursor: pointer; letter-spacing: 0.06em; text-transform: uppercase; font-weight: 600; font-size: 15px; }
+.btn:hover { border-color: var(--brass-dim); }
+.btn:focus-visible, .opt:focus-visible, .chip:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+.btn.primary { background: var(--brass); color: #1b1408; border-color: var(--brass); }
+.btn.primary:hover { background: #f0b65a; }
+.btn.primary:disabled { background: var(--ink-3); color: var(--dust); border-color: var(--line); cursor: not-allowed; }
+.btn.ghost { background: transparent; }
+
+/* menú */
+#topo { position: fixed; inset: 0; width: 100%; height: 100%; opacity: 0.55; pointer-events: none; }
+.brand { display: flex; align-items: flex-end; gap: 22px; flex-wrap: wrap; padding-top: 3vh; }
+.brand h1 { font-family: var(--display); font-weight: 400; font-size: clamp(72px, 14vw, 168px); line-height: 0.82; letter-spacing: 0.02em; color: var(--bone); }
+.brand h1 span { color: var(--brass); }
+.brand p { margin: 0 0 10px; max-width: 46ch; color: var(--dust); font-size: 19px; line-height: 1.35; }
+.brand p b { color: var(--bone); font-weight: 600; }
+.menu-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 14px; }
+fieldset { border: 1px solid var(--line); background: var(--glass); margin: 0; padding: 12px 14px 14px; border-radius: 4px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+legend { padding: 0 6px; }
+.opt { text-align: left; border: 1px solid var(--line); background: var(--ink-2); padding: 9px 11px; border-radius: 3px; cursor: pointer; display: grid; gap: 2px; }
+.opt b { font-weight: 600; font-size: 17px; letter-spacing: 0.02em; }
+.opt small { color: var(--dust); font-size: 14px; line-height: 1.3; }
+.opt .meta { font-family: var(--mono); font-size: 11.5px; color: var(--dust); }
+.opt[aria-pressed="true"] { border-color: var(--brass); background: #2a2519; box-shadow: inset 3px 0 0 var(--brass); }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.menu-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.fine { color: var(--dust); font-size: 14px; margin: 0; max-width: 80ch; line-height: 1.45; }
+.fine kbd, .keys kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--line); border-bottom-width: 2px; padding: 0 5px; border-radius: 3px; background: var(--ink-2); color: var(--bone); }
+
+/* armería */
+.bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.bar h2 { font-family: var(--display); font-weight: 400; font-size: 34px; letter-spacing: 0.03em; }
+.cond { font-family: var(--mono); font-size: 12.5px; color: var(--dust); margin-left: auto; }
+.arm-grid { display: grid; grid-template-columns: minmax(300px, 1fr) minmax(320px, 1.15fr) minmax(280px, 0.9fr); gap: 16px; align-items: start; }
+.parts { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.part { display: grid; gap: 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { border: 1px solid var(--line); background: var(--ink-2); padding: 6px 9px; border-radius: 3px; cursor: pointer; text-align: left; display: grid; gap: 1px; font-size: 15px; }
+.chip small { font-family: var(--mono); font-size: 10.5px; color: var(--dust); }
+.chip[aria-pressed="true"] { border-color: var(--brass); background: #2a2519; }
+.arm-center { position: sticky; top: 0; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+#arm-preview { width: 100%; aspect-ratio: 16 / 9; max-width: 100%; background: radial-gradient(ellipse at 50% 60%, #2b2f2d 0%, #181a1b 70%); border: 1px solid var(--line); border-radius: 4px; }
+#arm-name { font-family: var(--display); font-size: 26px; letter-spacing: 0.02em; }
+#arm-name small { display: block; font-family: var(--mono); font-size: 12px; color: var(--dust); letter-spacing: 0; margin-top: 4px; }
+.warn { border: 1px solid var(--signal); color: #f4b3a4; background: rgba(224, 97, 74, 0.08); padding: 8px 10px; border-radius: 3px; font-size: 15px; }
+.note { border-left: 2px solid var(--brass-dim); padding: 2px 10px; color: var(--dust); font-size: 15px; line-height: 1.4; }
+.stats { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.stat-group { border: 1px solid var(--line); background: var(--ink-2); border-radius: 4px; padding: 10px 12px; display: grid; gap: 5px; }
+.stat { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: baseline; font-size: 15px; }
+.stat span:first-child { color: var(--dust); }
+.stat .v { font-family: var(--mono); font-size: 13.5px; font-variant-numeric: tabular-nums; text-align: right; }
+.meter { height: 4px; background: var(--ink-3); border-radius: 2px; overflow: hidden; grid-column: 1 / -1; }
+.meter i { display: block; height: 100%; background: var(--brass); }
+.good { color: var(--olive); } .bad { color: var(--signal); } .mid { color: var(--brass); }
+
+/* nido */
+.nest-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+.map-box { min-width: 0; }
+#nest-canvas { width: min(100%, calc(100vh - 140px)); aspect-ratio: 1; display: block; border: 1px solid var(--line); border-radius: 4px; cursor: crosshair; image-rendering: auto; }
+#nest-info { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+
+/* carga */
+.load { display: grid; place-items: center; height: 100%; }
+.load p { font-family: var(--mono); color: var(--dust); }
+.reticle-spin { width: 56px; height: 56px; border: 2px solid var(--line); border-top-color: var(--brass); border-radius: 50%; animation: spin 1s linear infinite; margin: 0 auto 12px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* HUD */
+#hud { position: fixed; inset: 0; pointer-events: none; z-index: 10; font-family: var(--mono); font-size: 12.5px; }
+.panel { position: absolute; background: var(--glass); border: 1px solid rgba(80, 84, 76, 0.6); border-radius: 3px; padding: 8px 10px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.panel .t { font-family: var(--ui); text-transform: uppercase; letter-spacing: 0.14em; font-size: 11px; color: var(--brass); font-weight: 700; margin-bottom: 3px; }
+.panel .k { color: var(--dust); }
+#kestrel { top: max(12px, env(safe-area-inset-top, 0px)); left: max(12px, env(safe-area-inset-left, 0px)); width: 238px; }
+#mission { top: max(12px, env(safe-area-inset-top, 0px)); right: max(12px, env(safe-area-inset-right, 0px)); width: 200px; }
+#optic { bottom: 14px; left: max(12px, env(safe-area-inset-left, 0px)); width: 252px; }
+#state { bottom: 14px; right: max(12px, env(safe-area-inset-right, 0px)); width: 220px; }
+#compass { position: absolute; top: max(10px, env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); width: min(560px, 46vw); height: 40px; }
+#log { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); width: min(560px, 46vw); display: flex; flex-direction: column; gap: 3px; align-items: center; }
+#log div { background: var(--glass); padding: 3px 10px; border-radius: 3px; font-size: 13px; transition: opacity 0.6s; text-align: center; }
+#log .warn { border: none; background: rgba(90, 24, 16, 0.85); color: #ffd2c6; }
+#log .ok { color: #cfe6b4; }
+#calc { left: 50%; top: 64px; transform: translateX(-50%); width: min(560px, 92vw); max-height: calc(100vh - 220px); overflow: auto; pointer-events: auto; }
+#calc table { width: 100%; border-collapse: collapse; }
+#calc th, #calc td { text-align: right; padding: 2px 6px; border-bottom: 1px solid rgba(80, 84, 76, 0.4); }
+#calc th:first-child, #calc td:first-child { text-align: left; }
+#calc th { color: var(--dust); font-weight: 500; font-size: 11px; }
+#calc .big { font-size: 22px; color: var(--bone); }
+#help { left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(640px, 92vw); font-family: var(--ui); font-size: 15px; }
+.keys { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; }
+.bar-mini { display: inline-block; width: 90px; height: 6px; background: var(--ink-3); border-radius: 3px; vertical-align: middle; overflow: hidden; }
+.bar-mini i { display: block; height: 100%; background: var(--olive); }
+#clickto { position: absolute; left: 50%; top: 58%; transform: translateX(-50%); font-family: var(--ui); font-size: 18px; letter-spacing: 0.1em; text-transform: uppercase; background: var(--glass); padding: 8px 14px; border: 1px solid var(--brass-dim); border-radius: 3px; }
+.results-card { max-width: 760px; margin: 6vh auto 0; display: flex; flex-direction: column; gap: 16px; }
+.results-card h2 { font-family: var(--display); font-weight: 400; font-size: clamp(40px, 7vw, 72px); line-height: 0.95; }
+.res-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.res-grid div { border: 1px solid var(--line); background: var(--ink-2); padding: 10px 12px; border-radius: 3px; display: grid; gap: 2px; }
+.res-grid b { font-family: var(--mono); font-size: 22px; font-weight: 500; }
+
+@media (max-width: 1000px) {
+  .arm-grid { grid-template-columns: 1fr; }
+  .arm-center { position: static; }
+  .nest-grid { grid-template-columns: 1fr; }
+  #nest-canvas { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { .reticle-spin { animation: none; } }
+</style>
+<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }</script>
+
+<canvas id="view"></canvas>
+<canvas id="overlay"></canvas>
+
+<div id="hud" hidden>
+  <canvas id="compass"></canvas>
+  <div id="kestrel" class="panel"></div>
+  <div id="mission" class="panel"></div>
+  <div id="optic" class="panel"></div>
+  <div id="state" class="panel"></div>
+  <div id="log"></div>
+  <div id="calc" class="panel" hidden></div>
+  <div id="help" class="panel" hidden></div>
+  <div id="clickto" hidden>Hacé clic para tomar el rifle</div>
+</div>
+
+<section id="menu" class="screen">
+  <canvas id="topo"></canvas>
+  <div class="wrap">
+    <header class="brand">
+      <h1>NID<span>O</span></h1>
+      <p>Francotirador contra francotirador. <b>Balística real</b>: viento por zonas, foco, densidad del aire, Coriolis, giro de la bala y curvatura de la Tierra. Elegís tu nido y no te movés de ahí.</p>
+    </header>
+    <div class="menu-grid">
+      <fieldset id="opt-biome"><legend class="label">Terreno</legend></fieldset>
+      <fieldset id="opt-time"><legend class="label">Hora</legend></fieldset>
+      <fieldset id="opt-diff"><legend class="label">Dificultad</legend></fieldset>
+      <fieldset id="opt-enemies"><legend class="label">Tiradores enemigos</legend></fieldset>
+    </div>
+    <div class="menu-actions">
+      <button class="btn primary" id="go-armory">Armería →</button>
+      <p class="fine">Se juega con mouse y teclado. <kbd>H</kbd> muestra los controles durante la partida.</p>
+    </div>
+  </div>
+</section>
+
+<section id="armory" class="screen" hidden>
+  <div class="wrap">
+    <div class="bar">
+      <button class="btn ghost" id="arm-back">← Menú</button>
+      <h2>Armería</h2>
+      <span class="cond" id="arm-cond"></span>
+    </div>
+    <div class="arm-grid">
+      <div class="parts" id="arm-parts"></div>
+      <div class="arm-center">
+        <canvas id="arm-preview"></canvas>
+        <div id="arm-name"></div>
+        <div class="warn" id="arm-warn" hidden></div>
+        <div class="note" id="arm-note"></div>
+      </div>
+      <div class="stats" id="arm-stats"></div>
+    </div>
+    <div class="bar"><button class="btn primary" id="go-nest">Elegir nido →</button></div>
+  </div>
+</section>
+
+<section id="nest" class="screen" hidden>
+  <div class="wrap">
+    <div class="bar">
+      <button class="btn ghost" id="nest-back">← Armería</button>
+      <h2>Elegí tu nido</h2>
+      <span class="cond" id="nest-cond"></span>
+    </div>
+    <div class="nest-grid">
+      <div class="map-box"><canvas id="nest-canvas"></canvas></div>
+      <aside id="nest-info"></aside>
+    </div>
+  </div>
+</section>
+
+<section id="loading" class="screen" hidden>
+  <div class="load"><div><div class="reticle-spin"></div><p id="load-text">Generando terreno…</p></div></div>
+</section>
+
+<section id="pause" class="screen dim" hidden>
+  <div class="results-card">
+    <h2>Pausa</h2>
+    <div class="row">
+      <button class="btn primary" id="p-resume">Seguir</button>
+      <button class="btn" id="p-help">Controles</button>
+      <button class="btn" id="p-mute">Sonido: sí</button>
+      <button class="btn" id="p-nest">Cambiar nido</button>
+      <button class="btn" id="p-menu">Menú</button>
+    </div>
+    <p class="fine">El juego queda congelado mientras está en pausa.</p>
+  </div>
+</section>
+
+<section id="results" class="screen dim" hidden>
+  <div class="results-card" id="results-card"></div>
+</section>
+
+<script type="module" src="src/main.js"></script>
+<!--ARTIFACT-END-->
+</body>
+</html>

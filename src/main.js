@@ -1,0 +1,1020 @@
+import * as THREE from 'three';
+import { BIOMES, TIMES, DIFFICULTIES, DEFAULT_BUILD } from './data.js';
+import * as B from './ballistics.js';
+import { rifleStats, buildRifleModel, normalizeBuild } from './rifle.js';
+import { World } from './world.js';
+import { makeWind, windClock } from './wind.js';
+import { U, skyMaterial, opticMaterial } from './shaders.js';
+import { FX } from './fx.js';
+import { Sound } from './audio.js';
+import { Enemy, pickEnemySpots, hitCapsules } from './enemies.js';
+import { drawReticle, drawBinoReticle } from './reticle.js';
+import { NestMap } from './nestmap.js';
+import * as UI from './ui.js';
+import { rng, gauss, clamp, smooth, lerp } from './noise.js';
+
+const $ = UI.$;
+const MIL = 0.001;
+const MASK_R = 0.46;
+const BINO_FOV = 6.5;
+
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* sin almacenamiento */ } },
+};
+
+const G = {
+  settings: Object.assign({ biome: 'desierto', time: 'manana', diff: 'asistida', enemies: 2 }, store.get('nido-settings', {})),
+  build: normalizeBuild(Object.assign({}, DEFAULT_BUILD, store.get('nido-build', {}))),
+  phase: 'menu',
+  time: 0,
+  paused: false,
+  enemies: [],
+  shots: [],
+  marks: [],
+  soundMarks: [],
+  events: [],
+  score: { shots: 0, hits: 0, kills: 0, longest: 0, firstRound: 0 },
+  kestrel: { wx: 0, wz: 0, clock: 12, gust: 0 },
+  sunDir: new THREE.Vector3(0, 1, 0),
+  sens: 1,
+  rand: Math.random,
+  saveSettings() { store.set('nido-settings', this.settings); },
+  saveBuild() { store.set('nido-build', this.build); },
+};
+window.__nido = G;
+G.sound = new Sound();
+
+// ---------- render ----------
+const canvas = $('#view');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, logarithmicDepthBuffer: true, powerPreference: 'high-performance' });
+const PR = Math.min(window.devicePixelRatio || 1, 1.5);
+renderer.setPixelRatio(PR);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(55, 1, 0.03, 30000);
+camera.rotation.order = 'YXZ';
+scene.add(camera);
+G.scene = scene;
+G.camera = camera;
+G.renderer = renderer;
+
+const hemi = new THREE.HemisphereLight(0xdfe8ff, 0x6b5a44, 1.1);
+const sun = new THREE.DirectionalLight(0xffffff, 2.6);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, near: 1, far: 1200 });
+sun.shadow.bias = -0.0005;
+sun.shadow.normalBias = 0.05;
+scene.add(hemi, sun, sun.target);
+const skyMat = skyMaterial(0x5d8fc9, 0xe9d6b3, 0x8a7a62);
+const sky = new THREE.Mesh(new THREE.SphereGeometry(20000, 32, 16), skyMat);
+sky.frustumCulled = false;
+sky.renderOrder = -1000;
+scene.add(sky);
+
+const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType });
+rt.depthTexture = new THREE.DepthTexture(4, 4);
+rt.depthTexture.type = THREE.FloatType;
+const post = opticMaterial();
+post.uniforms.tColor.value = rt.texture;
+post.uniforms.tDepth.value = rt.depthTexture;
+post.uniforms.uLogFar.value = Math.log2(camera.far + 1);
+post.uniforms.uMaskR.value = MASK_R;
+const postScene = new THREE.Scene();
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), post);
+quad.frustumCulled = false;
+postScene.add(quad);
+const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+const overlay = $('#overlay');
+const octx = overlay.getContext('2d');
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  rt.setSize(Math.round(w * PR), Math.round(h * PR));
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  post.uniforms.uRes.value.set(w * PR, h * PR);
+  const d = Math.min(2, window.devicePixelRatio || 1);
+  overlay.width = Math.round(w * d);
+  overlay.height = Math.round(h * d);
+}
+addEventListener('resize', resize);
+resize();
+
+const fovFor = (trueDeg) => {
+  const t = Math.tan(((trueDeg * Math.PI) / 180) / 2) / (2 * MASK_R);
+  return (2 * Math.atan(t) * 180) / Math.PI;
+};
+
+// ---------- jugador ----------
+class Player {
+  constructor(x, z, ground, yaw) {
+    this.nx = x; this.nz = z; this.nGround = ground; this.nestYaw = yaw;
+    this.ox = 0; this.oz = 0;
+    this.yaw = yaw; this.pitch = -0.005;
+    this.stance = 'prone';
+    this.stanceT = 0;
+    this.view = 'eye';
+    const sc = G.stats.scope;
+    this.mag = clamp(12, sc.minMag, sc.maxMag);
+    this.focus = 600;
+    this.elev = 0;
+    this.windDial = 0;
+    this.hold = false; this.holdT = 0; this.gasp = 0;
+    this.pulse = 70;
+    this.moving = false; this.movedAt = -99; this.moveAccum = 0;
+    this.bolt = 0; this.rounds = G.stats.mag; this.reserve = G.stats.mag * 3; this.reloading = 0;
+    this.alive = true;
+    this.sway = [0, 0]; this.recoil = [0, 0]; this.shake = 0;
+    this.lastRange = null;
+    this.cover = 0.5; this.skylineRisk = false; this.sunInFront = false;
+  }
+  get x() { return this.nx + this.ox; }
+  get z() { return this.nz + this.oz; }
+  get ground() { return G.world.groundH(this.x, this.z); }
+  get eyeH() {
+    const a = this.stance === 'prone' ? 0.32 : 0.95, b = this.stance === 'prone' ? 0.95 : 0.32;
+    return this.stanceT > 0 ? lerp(a, b, this.stanceT / 1.2) : a;
+  }
+  eyeTrue() {
+    const x = this.x, z = this.z;
+    return [x, G.world.toTrueY(x, this.ground + this.eyeH, z), z];
+  }
+  bodyFwd() { return [Math.sin(this.nestYaw), 0, -Math.cos(this.nestYaw)]; }
+  centerTrue() {
+    const e = this.eyeTrue(), f = this.bodyFwd();
+    // el enemigo apunta a lo que ve: la cabeza y los hombros asomando
+    return this.stance === 'prone' ? [e[0] - f[0] * 0.08, e[1] - 0.06, e[2] - f[2] * 0.08] : [e[0], e[1] - 0.2, e[2]];
+  }
+  capsules() {
+    const e = this.eyeTrue(), f = this.bodyFwd();
+    const at = (b, dy) => [e[0] - f[0] * b, e[1] + dy, e[2] - f[2] * b];
+    if (this.stance === 'prone') {
+      return [
+        { a: at(0.06, -0.04), b: at(0.06, -0.04), r: 0.14 },
+        { a: at(0.3, -0.14), b: at(0.95, -0.17), r: 0.21 },
+        { a: at(1.0, -0.21), b: at(1.75, -0.24), r: 0.13 },
+      ];
+    }
+    return [
+      { a: at(0, 0), b: at(0, 0), r: 0.14 },
+      { a: at(0.05, -0.25), b: at(0.05, -0.62), r: 0.22 },
+    ];
+  }
+  movedSince(t) { return this.movedAt > t; }
+  visibility(e) {
+    const camo = G.stats.camo.match[G.biome.id];
+    const cover = 1.25 - 0.85 * this.cover;
+    const stance = this.stance === 'prone' ? 1 : 1.8;
+    const since = G.time - this.movedAt;
+    const move = this.moving || this.stanceT > 0 ? 3 : since < 2 ? 1.6 : 1;
+    const sky = e.skyline ? 2.2 : 1;
+    return camo * cover * stance * move * sky;
+  }
+  glintToward(e) {
+    if (this.view === 'eye') return 0;
+    const P = this.eyeTrue(), E = e.eyeTrue();
+    const d = [E[0] - P[0], E[1] - P[1], E[2] - P[2]];
+    const l = Math.hypot(d[0], d[1], d[2]);
+    d[0] /= l; d[1] /= l; d[2] /= l;
+    const S = G.sunDir;
+    const sunTerm = smooth(0.8, 0.985, S.x * d[0] + S.y * d[1] + S.z * d[2]);
+    const f = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+    const aim = smooth(Math.cos(0.25), Math.cos(0.03), f.x * d[0] + f.y * d[1] + f.z * d[2]);
+    return sunTerm * aim * G.stats.glint;
+  }
+  recomputeExposure() {
+    this.cover = G.world.coverAt(this.x, this.z);
+    for (const e of G.enemies) e.skyline = this._skyline(e);
+    this.skylineRisk = G.enemies.some((e) => e.skyline);
+  }
+  _skyline(e) {
+    const P = this.eyeTrue(), E = e.eyeTrue();
+    const d = [P[0] - E[0], P[1] - E[1], P[2] - E[2]];
+    const l = Math.hypot(d[0], d[1], d[2]);
+    d[0] /= l; d[1] /= l; d[2] /= l;
+    const start = [P[0] + d[0] * 1.5, P[1] + d[1] * 1.5, P[2] + d[2] * 1.5];
+    return !G.world.raycast(start, d, 600);
+  }
+  setView(v) {
+    if (v !== 'eye' && (this.moving || this.stanceT > 0)) return;
+    this.view = v;
+    if (G.fpRifle) G.fpRifle.visible = v === 'eye';
+  }
+
+  update(dt) {
+    const st = G.stats;
+    if (this.reloading > 0) {
+      this.reloading -= dt;
+      if (this.reloading <= 0) {
+        const n = Math.min(st.mag - this.rounds, this.reserve);
+        this.rounds += n; this.reserve -= n;
+        UI.log('Cargador listo.');
+      }
+    }
+    if (this.bolt > 0) this.bolt -= dt;
+
+    // reacomodarse dentro del nido
+    let mx = 0, mz = 0;
+    if (keys.has('KeyW')) mz += 1;
+    if (keys.has('KeyS')) mz -= 1;
+    if (keys.has('KeyA')) mx -= 1;
+    if (keys.has('KeyD')) mx += 1;
+    const wasMoving = this.moving;
+    this.moving = false;
+    if ((mx || mz) && this.stanceT <= 0) {
+      const sp = this.stance === 'prone' ? 0.45 : 0.8;
+      const fx = Math.sin(this.yaw), fz = -Math.cos(this.yaw);
+      const rx = Math.cos(this.yaw), rz = Math.sin(this.yaw);
+      const l = Math.hypot(mx, mz);
+      const dx = ((fx * mz + rx * mx) / l) * sp * dt, dz = ((fz * mz + rz * mx) / l) * sp * dt;
+      const nox = this.ox + dx, noz = this.oz + dz;
+      if (Math.hypot(nox, noz) <= 3.2) {
+        const gnew = G.world.groundH(this.nx + nox, this.nz + noz);
+        if (Math.abs(gnew - this.nGround) < 1.0) {
+          this.ox = nox; this.oz = noz;
+          this.moving = true;
+          this.moveAccum += Math.hypot(dx, dz);
+          this.movedAt = G.time;
+        }
+      } else if (!this._edgeWarned) {
+        this._edgeWarned = true;
+        UI.log('Ese es el borde de tu nido: más lejos te descubren.');
+      }
+      if (this.view !== 'eye') this.setView('eye');
+    }
+    if (wasMoving && !this.moving && this.moveAccum > 0.5) {
+      for (const e of G.enemies) e.onPlayerMoved(this.moveAccum);
+      this.moveAccum = 0;
+      this.recomputeExposure();
+    }
+    if (this.stanceT > 0) {
+      this.stanceT -= dt;
+      this.movedAt = G.time;
+      if (this.stanceT <= 0) {
+        this.stanceT = 0;
+        for (const e of G.enemies) e.onPlayerMoved(0.6);
+        this.recomputeExposure();
+      }
+    }
+
+    // respiración
+    const shift = keys.has('ShiftLeft') || keys.has('ShiftRight');
+    if (shift && this.gasp <= 0) {
+      this.hold = true;
+      this.holdT += dt;
+      if (this.holdT > 7) { this.hold = false; this.gasp = 3.5; this.holdT = 0; UI.log('Te quedaste sin aire.'); }
+    } else {
+      this.hold = false;
+      this.holdT = Math.max(0, this.holdT - dt * 1.4);
+    }
+    if (this.gasp > 0) this.gasp -= dt;
+
+    // pulso
+    const base = this.stance === 'prone' ? 64 : 72;
+    if (this.moving) this.pulse = Math.min(110, this.pulse + dt * 6);
+    this.pulse += (base - this.pulse) * (1 - Math.exp(-dt / 18));
+
+    // balanceo (mil)
+    const t = G.time;
+    const breathF = this.hold ? (this.holdT < 5 ? 0.18 : lerp(0.18, 1.7, (this.holdT - 5) / 2)) : this.gasp > 0 ? 2.3 : 1;
+    const pulseF = 0.65 + this.pulse / 200;
+    const amp = st.swayMil * (this.stance === 'prone' ? 1 : 2.6) * pulseF * breathF * (this.moving ? 4 : 1) * (this.view === 'bino' ? 2.2 : 1);
+    const beat = (t * this.pulse) / 60;
+    const bump = Math.exp(-(beat % 1) * 10) * 0.35;
+    this.sway[0] = amp * (0.65 * Math.sin(t * 0.71 + 1.3) + 0.35 * Math.sin(t * 1.93));
+    this.sway[1] = amp * (0.6 * Math.sin(t * 0.89) + 0.4 * Math.sin(t * 2.41 + 0.5) + bump) + (this.hold ? 0 : amp * 1.3 * Math.sin(t * Math.PI * 2 * 0.23));
+    const k = Math.exp(-dt * 5.5);
+    this.recoil[0] *= k;
+    this.recoil[1] *= k;
+    if (this.shake > 0) this.shake = Math.max(0, this.shake - dt);
+
+    const f = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+    this.sunInFront = f.x * G.sunDir.x + f.y * G.sunDir.y + f.z * G.sunDir.z > 0.82;
+  }
+}
+
+// ---------- flujo de pantallas ----------
+function computeAtm() {
+  const s = G.settings;
+  G.biome = BIOMES[s.biome];
+  G.tod = TIMES[s.time];
+  G.diff = DIFFICULTIES[s.diff];
+  const dT = { manana: -6, mediodia: 2, tarde: 0 }[s.time];
+  G.atm = B.atmosphere(G.biome.tempC + dT, G.biome.altitude, G.biome.humidity);
+  G.mirageK = { manana: 0.6, mediodia: 1.3, tarde: 1.0 }[s.time];
+}
+
+const armory = new UI.Armory(G, {
+  onBack: () => { armory.close(); UI.show('menu'); },
+  onNext: () => { armory.close(); openNest(); },
+});
+
+function goArmory() {
+  G.sound.start();
+  computeAtm();
+  UI.show('armory');
+  armory.open();
+}
+
+function disposeGroup(g) {
+  g.traverse((o) => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { if (m.map) m.map.dispose(); m.dispose(); });
+  });
+}
+
+async function prepareWorld() {
+  computeAtm();
+  const key = `${G.settings.biome}|${G.settings.time}`;
+  if (G.world && G.worldKey === key) return;
+  UI.show('loading');
+  $('#load-text').textContent = `Generando ${G.biome.name.toLowerCase()}…`;
+  await new Promise((r) => setTimeout(r, 40));
+  cleanupMission();
+  if (G.world) { scene.remove(G.world.group); disposeGroup(G.world.group); }
+  G.seed = Math.floor(Math.random() * 1e6);
+  G.rand = rng(G.seed + 11);
+  G.world = new World(G.biome, G.seed);
+  scene.add(G.world.group);
+  G.worldKey = key;
+  G.wind = makeWind(G.biome, G.rand);
+  G.wind.applyUniforms();
+  setupSky();
+  G.nestMap = null;
+}
+
+function setupSky() {
+  const tod = G.tod, r = G.rand;
+  let az;
+  if (tod.behind === true) az = Math.PI + (r() - 0.5) * 0.8;
+  else if (tod.behind === false) az = (r() - 0.5) * 0.8;
+  else az = r() * Math.PI * 2;
+  const el = (tod.elev * Math.PI) / 180;
+  G.sunDir.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
+  sun.color.setHex(tod.tint);
+  sun.intensity = tod.elev < 20 ? 2.3 : 2.9;
+  hemi.intensity = tod.elev < 20 ? 0.95 : 1.15;
+  hemi.groundColor.setHex(G.biome.id === 'selva' ? 0x3d4a2a : G.biome.id === 'urbano' ? 0x5e5c58 : 0x8a7354);
+  const fog = new THREE.Color(G.biome.fog);
+  if (tod.elev < 20) fog.lerp(new THREE.Color(tod.tint), 0.18);
+  scene.fog = new THREE.FogExp2(fog, G.biome.fogDensity * (tod.elev < 20 ? 1.15 : 1));
+  skyMat.uniforms.uTop.value.setHex(G.biome.skyTop);
+  skyMat.uniforms.uHorizon.value.copy(fog);
+  skyMat.uniforms.uGround.value.copy(fog).multiplyScalar(0.8);
+  skyMat.uniforms.uSunDir.value.copy(G.sunDir);
+  skyMat.uniforms.uSunColor.value.setHex(tod.tint);
+}
+
+async function openNest() {
+  await prepareWorld();
+  cleanupMission();
+  G.world.setCurve(0, 0, false);
+  U.uInvTwoR.value = 0;
+  UI.show('nest');
+  const s = G.settings;
+  $('#nest-cond').textContent = `${G.biome.name} · ${G.tod.name} · ${G.diff.name} · ${s.enemies} ${s.enemies === 1 ? 'tirador' : 'tiradores'} · mapa de 2,4 km`;
+  if (!G.nestMap) {
+    const old = $('#nest-canvas');
+    const cv = old.cloneNode();
+    old.replaceWith(cv);
+    G.nestMap = new NestMap(cv, G);
+    G.nestMap.onSelect = (sel) => UI.nestInfo(G, sel, placeNest);
+  }
+  UI.nestInfo(G, G.nestMap.sel, placeNest);
+  requestAnimationFrame(() => G.nestMap.draw());
+}
+
+function cleanupMission() {
+  for (const e of G.enemies) e.dispose();
+  G.enemies = [];
+  if (G.fx) G.fx.dispose();
+  G.fx = null;
+  G.shots = [];
+  G.marks = [];
+  G.soundMarks = [];
+  G.events = [];
+  G.ending = null;
+  G.calcOpen = false;
+  $('#calc').hidden = true;
+  $('#help').hidden = true;
+  $('#hud').hidden = true;
+  if (G.phase === 'play' || G.phase === 'end') G.phase = 'idle';
+  if (document.pointerLockElement) document.exitPointerLock();
+}
+
+function placeNest(sel) {
+  cleanupMission();
+  G.nestSel = sel;
+  const w = G.world;
+  const x = sel.x, z = sel.z;
+  const yaw = Math.atan2(0 - x, -(-680 - z));
+  w.setCurve(x, z, true);
+  U.uCurveCenter.value.set(x, z);
+  U.uInvTwoR.value = 1 / (2 * B.R_EARTH);
+  G.rand = rng(Math.floor(Math.random() * 1e9));
+  G.env = B.makeEnv({
+    atm: G.atm,
+    latitude: G.biome.latitude,
+    curveX: x,
+    curveZ: z,
+    rand: G.rand,
+    windFn: (px, py, pz, t) => {
+      const agl = w.toSurfY(px, py, pz) - w.terrainH(px, pz);
+      const v = G.wind.at(px, pz, t, agl);
+      return [v[0], 0, v[1]];
+    },
+  });
+  G.stats = rifleStats(G.build, G.atm);
+  G.time = 0;
+  G.score = { shots: 0, hits: 0, kills: 0, longest: 0, firstRound: 0 };
+  G.shotsSinceKill = 0;
+  G.dope = null;
+  G.fx = new FX(scene);
+  G.player = new Player(x, z, sel.gnd, yaw);
+  w.clearLane(x, z, yaw, 10);
+  const spots = pickEnemySpots(G, G.settings.enemies);
+  if (!spots.length) {
+    w.setCurve(0, 0, false);
+    U.uInvTwoR.value = 0;
+    UI.show('nest');
+    UI.nestInfo(G, { ok: false, reason: 'Ningún tirador enemigo encuentra posición con vista a este nido. Elegí un punto con más vista hacia el norte.' }, placeNest);
+    return;
+  }
+  for (const s of spots) w.clearLane(s.x, s.z, s.yaw, 6);
+  w.addGrass([
+    { x, z, radius: 32, count: 3200, lane: yaw, laneLen: 11, clear: 0.9, boost: 0.25 },
+    ...spots.map((s) => ({ x: s.x, z: s.z, radius: 9, count: 420, lane: s.yaw, laneLen: 5, clear: 0.6, boost: 0.5 })),
+  ]);
+  G.enemies = spots.map((s, i) => new Enemy(G, s, i));
+  G.player.recomputeExposure();
+  w.nearShadows(x, z);
+
+  const gnd = sel.gnd;
+  sun.position.set(x + G.sunDir.x * 500, gnd + G.sunDir.y * 500, z + G.sunDir.z * 500);
+  sun.target.position.set(x, gnd, z);
+  sun.target.updateMatrixWorld();
+
+  if (G.fpRifle) { camera.remove(G.fpRifle); disposeGroup(G.fpRifle); }
+  G.fpRifle = buildRifleModel(G.stats);
+  G.fpRifle.position.set(0.2, -0.27 - G.stats.sightH, -0.5);
+  G.fpRifle.rotation.set(0.04, 0.14, 0);
+  camera.add(G.fpRifle);
+  G.kestrel = { wx: 0, wz: 0, clock: 12, gust: 0, init: false };
+
+  G.phase = 'play';
+  G.paused = false;
+  UI.show(null);
+  $('#hud').hidden = false;
+  $('#clickto').hidden = G.noLock;
+  G.sound.start();
+  UI.log(`Nido instalado. ${spots.length} ${spots.length === 1 ? 'tirador enemigo' : 'tiradores enemigos'} en la zona norte. H: controles.`);
+  if (spots.length < G.settings.enemies) UI.log('Hay menos tiradores de los pedidos: no todos encontraron vista a tu nido.');
+  if (G.player.skylineRisk) UI.log('Ojo: desde algún punto enemigo quedás recortado contra el cielo.', 'warn');
+}
+
+function finish(out) {
+  G.phase = 'end';
+  if (document.pointerLockElement) document.exitPointerLock();
+  $('#hud').hidden = true;
+  UI.show('results');
+  UI.results(G, out, {
+    again: () => placeNest(G.nestSel),
+    nest: () => openNest(),
+    armory: () => { cleanupMission(); goArmory(); },
+    menu: () => { cleanupMission(); UI.show('menu'); },
+  });
+}
+
+function pause(on) {
+  if (G.phase !== 'play' || G.ending) return;
+  G.paused = on;
+  UI.show(on ? 'pause' : null);
+  if (on && document.pointerLockElement) document.exitPointerLock();
+  if (!on && !G.noLock) requestLock();
+}
+$('#p-resume').onclick = () => pause(false);
+$('#p-help').onclick = () => { pause(false); toggleHelp(true); };
+$('#p-mute').onclick = () => { const m = G.sound.toggleMute(); $('#p-mute').textContent = `Sonido: ${m ? 'no' : 'sí'}`; };
+$('#p-nest').onclick = () => { G.paused = false; openNest(); };
+$('#p-menu').onclick = () => { G.paused = false; cleanupMission(); UI.show('menu'); };
+$('#nest-back').onclick = () => goArmory();
+
+// ---------- disparos ----------
+G.addShot = (shot, owner, enemy) => {
+  const tr = G.fx.trace(shot, 0xf4f1e8, owner === 'player' ? 0.4 : 0.3);
+  G.shots.push({ shot, owner, enemy, tr, cracked: false, minE: owner === 'player' ? G.enemies.map(() => Infinity) : null });
+};
+
+G.onEnemyShot = (e, dist) => {
+  const travel = dist / G.atm.c;
+  G.sound.thump(travel, dist, e.suppressed);
+  G.events.push({
+    at: G.time + travel,
+    fn: () => {
+      const pe = G.player.eyeTrue();
+      const errDeg = G.diff.bearingErr * (e.suppressed ? 1.8 : 1);
+      const err = (errDeg * Math.PI) / 180;
+      const az = Math.atan2(e.x - pe[0], -(e.z - pe[2])) + gauss(G.rand) * err * 0.5;
+      G.soundMarks.push({ t: G.time, az, err });
+      const c = G.lastCrack && G.lastCrack.enemy === e && G.time - G.lastCrack.t < 8 ? G.lastCrack.t : null;
+      if (c != null) {
+        const dtc = G.time - c;
+        const hint = G.diff.id === 'asistida' ? ` · ≈ ${UI.fmtInt(Math.round((dist * (0.93 + G.rand() * 0.14)) / 50) * 50)} m` : '';
+        UI.log(`Chasquido → estampido: ${UI.fmt(dtc, 2)} s${hint}`, 'warn');
+      } else UI.log(e.suppressed ? 'Un estampido apagado, a lo lejos.' : 'Estampido a lo lejos.', 'warn');
+    },
+  });
+};
+
+function fire() {
+  const P = G.player, st = G.stats;
+  if (!P.alive || P.reloading > 0 || P.bolt > 0 || P.stanceT > 0) return;
+  if (P.rounds <= 0) { G.sound.dry(); UI.log('Cargador vacío: R para recargar.'); return; }
+  P.rounds--;
+  camera.updateMatrixWorld();
+  const q = camera.quaternion;
+  const f = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
+  const u = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+  const r = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+  const disp = st.sigmaMil;
+  const elev = st.zero + (P.elev + gauss(G.rand) * disp) * MIL;
+  const wnd = (P.windDial + gauss(G.rand) * disp) * MIL;
+  const dir = f.clone().addScaledVector(u, Math.tan(elev)).addScaledVector(r, Math.tan(wnd)).normalize();
+  const eye = P.eyeTrue();
+  const muzzle = [eye[0] - u.x * st.sightH, eye[1] - u.y * st.sightH, eye[2] - u.z * st.sightH];
+  const mv = st.mv + gauss(G.rand) * st.bullet.sd;
+  const shot = new B.Shot(st.load, G.env, muzzle, [dir.x, dir.y, dir.z], mv, G.time);
+  G.addShot(shot, 'player', null);
+  G.score.shots++;
+  G.shotsSinceKill = (G.shotsSinceKill || 0) + 1;
+  P.recoil[1] += st.kickMil * (0.9 + 0.2 * G.rand());
+  P.recoil[0] += gauss(G.rand) * st.kickMil * 0.25;
+  P.shake = Math.min(0.35, 0.08 + st.kickMil * 0.03);
+  P.bolt = st.boltTime;
+  G.sound.shot(st.muzzle.sound, st.bullet.grains > 400 ? 1.4 : 1);
+  G.sound.bolt(st.plat.action === 'semi');
+  G.flashT = st.muzzle.id === 'supresor' ? 0.03 : 0.09;
+  const dustAmt = st.dust * (G.biome.id === 'desierto' ? 1.6 : G.biome.id === 'urbano' ? 0.9 : 0.5) * (P.stance === 'prone' ? 1 : 0.4);
+  if (dustAmt > 0.6) {
+    const fx2 = Math.sin(P.yaw), fz2 = -Math.cos(P.yaw);
+    G.fx.puff([eye[0] + fx2 * 1.3, eye[1] - 0.22, eye[2] + fz2 * 1.3], {
+      color: G.biome.dust, size: 0.8 * dustAmt, life: 1.2 + dustAmt * 0.6, rise: 0.25,
+      opacity: Math.min(0.85, 0.32 * dustAmt), grow: 2.6, drift: [G.kestrel.wx * 0.6, G.kestrel.wz * 0.6],
+    });
+  }
+  const sig = st.signature * (1 + Math.max(0, dustAmt - 1) * 0.25);
+  for (const e of G.enemies) e.onPlayerShot(sig);
+}
+
+function segPointDist(a, b, p) {
+  const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+  const ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+  const L = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2] || 1;
+  const t = clamp((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / L, 0, 1);
+  return Math.hypot(a[0] + ab[0] * t - p[0], a[1] + ab[1] * t - p[1], a[2] + ab[2] * t - p[2]);
+}
+
+const IMPACT_COLORS = { water: 0xe8eef0, rock: 0xa09a90, concrete: 0xbab6ae, metal: 0xfff0c0, wood: 0x7a6248, leaf: 0x5a6a3a };
+
+function updateShots(dt) {
+  const P = G.player;
+  const head = P.eyeTrue();
+  const caps = P.capsules();
+  for (let i = G.shots.length - 1; i >= 0; i--) {
+    const s = G.shots[i];
+    const n = Math.min(90, Math.ceil(dt / 0.001));
+    const h = dt / n;
+    for (let k = 0; k < n && s.shot.alive; k++) {
+      s.shot.step(h);
+      const a = s.shot.prev, b = s.shot.p;
+      const hit = G.world.hitSegment(a, b);
+      let tHit = hit ? hit.t : Infinity;
+      let target = null;
+      if (s.owner === 'player') {
+        G.enemies.forEach((e, idx) => {
+          if (e.dead) return;
+          const t = e.hitTest(a, b);
+          if (t != null && t < tHit) { tHit = t; target = e; }
+          const c = e.centerSurf();
+          const d = Math.hypot(b[0] - c[0], G.world.toSurfY(b[0], b[1], b[2]) - c[1], b[2] - c[2]);
+          if (d < s.minE[idx]) s.minE[idx] = d;
+        });
+      } else if (P.alive) {
+        const t = hitCapsules(caps, a, b);
+        if (t != null && t < tHit) { tHit = t; target = 'player'; }
+        if (!s.cracked && s.shot.mach > 1) {
+          const d = segPointDist(a, b, head);
+          if (d < 25) {
+            s.cracked = true;
+            G.lastCrack = { t: G.time, enemy: s.enemy };
+            G.sound.crack(0, clamp(1.6 - d / 20, 0.3, 1.4));
+            P.pulse = Math.min(140, P.pulse + (d < 4 ? 22 : 10));
+            if (d < 3) P.shake = Math.max(P.shake, 0.25);
+          }
+        }
+      }
+      if (tHit !== Infinity) {
+        const p = [a[0] + (b[0] - a[0]) * tHit, a[1] + (b[1] - a[1]) * tHit, a[2] + (b[2] - a[2]) * tHit];
+        impact(s, p, hit, target);
+        break;
+      }
+      if (s.shot.t > 9 || s.shot.speed < 60) { s.shot.alive = false; break; }
+    }
+    if (!s.shot.alive) {
+      if (s.owner === 'player' && s.minE) {
+        s.minE.forEach((d, idx) => { const e = G.enemies[idx]; if (e && !e.dead && d < 4) e.onNearMiss(d); });
+      }
+      G.shots.splice(i, 1);
+    }
+  }
+}
+
+function impact(s, p, hit, target) {
+  s.shot.alive = false;
+  const P = G.player;
+  const pe = P.eyeTrue();
+  const dPlayer = Math.hypot(p[0] - pe[0], p[1] - pe[1], p[2] - pe[2]);
+  if (target === 'player') {
+    P.alive = false;
+    const e = s.enemy;
+    G.sound.impact(0, 'hit', 1);
+    G.flashT = 0.6;
+    const d = e ? Math.hypot(e.x - pe[0], e.z - pe[2]) : 0;
+    G.ending = {
+      at: G.time + 1.6,
+      out: { win: false, title: 'Te alcanzaron', text: `Un tirador con ${e ? e.caliber : 'un rifle'} a ${UI.fmtInt(d)} m te encontró. ${e && e.shots === 1 ? 'Al primer disparo: tu posición ya estaba marcada.' : 'Tuviste tiempo de moverte o de responder.'}` },
+    };
+    return;
+  }
+  if (target) {
+    const e = target;
+    e.die();
+    G.score.hits++;
+    G.score.kills++;
+    const dist = Math.hypot(e.x - pe[0], e.z - pe[2]);
+    G.score.longest = Math.max(G.score.longest, dist);
+    if (G.shotsSinceKill === 1) G.score.firstRound++;
+    G.shotsSinceKill = 0;
+    G.sound.impact(dist / G.atm.c, 'hit', clamp(300 / dist, 0.15, 0.6));
+    G.fx.puff(p, { color: G.biome.dust, size: 0.9, life: 1.3, opacity: 0.6 });
+    UI.log(`Blanco neutralizado a ${UI.fmtInt(dist)} m.`, 'ok');
+    for (const o of G.enemies) if (!o.dead) { o.alert = 1; o.detect += 0.15; }
+    if (G.enemies.every((o) => o.dead)) {
+      G.ending = { at: G.time + 2.5, out: { win: true, text: `Neutralizaste ${G.enemies.length === 1 ? 'al tirador' : `a los ${G.enemies.length} tiradores`}. El más lejano estaba a ${UI.fmtInt(Math.max(...G.enemies.map((o) => o.dist0)))} m.` } };
+    }
+    return;
+  }
+  const mat = hit ? hit.mat : 'ground';
+  if (mat === 'out') return;
+  const color = IMPACT_COLORS[mat] ?? G.biome.dust;
+  const big = mat === 'ground' ? (G.biome.id === 'desierto' ? 2.2 : 1.4) : mat === 'water' ? 1.5 : 1.0;
+  const [wx, wz] = G.wind.at(p[0], p[2], G.time, 1);
+  G.fx.puff(p, { color, size: big, life: mat === 'water' ? 1.1 : 2.0, rise: mat === 'water' ? 1.4 : 0.3, opacity: 0.8, grow: 2.2, drift: [wx * 0.5, wz * 0.5] });
+  if (dPlayer < 70) {
+    const kind = mat === 'metal' ? 'metal' : mat === 'water' ? 'water' : mat === 'rock' || mat === 'concrete' ? 'rock' : 'ground';
+    G.sound.impact(dPlayer / G.atm.c, kind, clamp(1 - dPlayer / 70, 0.15, 1));
+  }
+  if (s.owner === 'player') {
+    for (const e of G.enemies) {
+      if (e.dead) continue;
+      const c = e.centerSurf();
+      const d = Math.hypot(p[0] - c[0], p[2] - c[2]);
+      if (d < 12) e.onNearMiss(d);
+    }
+  } else if (dPlayer < 6) {
+    P.pulse = Math.min(140, P.pulse + 15);
+  }
+}
+
+// ---------- telémetro y marcas ----------
+function viewRay() {
+  camera.updateMatrixWorld();
+  const f = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  return { o: G.player.eyeTrue(), d: [f.x, f.y, f.z] };
+}
+function rangeAlong(maxD) {
+  const { o, d } = viewRay();
+  let best = G.world.raycast(o, d, maxD);
+  const far = [o[0] + d[0] * maxD, o[1] + d[1] * maxD, o[2] + d[2] * maxD];
+  for (const e of G.enemies) {
+    const s = e.hitTest(o, far);
+    if (s != null) {
+      const dist = s * maxD;
+      if (!best || dist < best.dist) best = { dist, mat: 'body', p: [o[0] + d[0] * dist, o[1] + d[1] * dist, o[2] + d[2] * dist] };
+    }
+  }
+  return best;
+}
+function laser() {
+  const st = G.stats, P = G.player;
+  if (!st.lrf.max) { UI.log('No llevás telémetro: distancia (m) = tamaño (m) × 1.000 ÷ mils en la retícula.'); return; }
+  const res = rangeAlong(st.lrf.max);
+  G.sound.beep();
+  if (!res) { UI.log('Telémetro: sin retorno.'); return; }
+  const dist = Math.max(1, res.dist + gauss(G.rand) * 0.6);
+  P.lastRange = { dist, az: P.yaw, incl: (P.pitch * 180) / Math.PI, p: res.p };
+  UI.log(`Telémetro: ${UI.fmtInt(dist)} m${res.mat === 'leaf' ? ' (rebotó en vegetación)' : ''}`);
+  if (G.calcOpen) G.calcSol = UI.renderCalc(G);
+}
+function mark() {
+  const res = rangeAlong(4000);
+  if (!res) { UI.log('No hay nada para marcar ahí.'); return; }
+  const P = G.player;
+  G.marks.push({ p: res.p, dist: G.stats.lrf.max ? res.dist : null, az: P.yaw });
+  if (G.marks.length > 6) G.marks.shift();
+  G.sound.click();
+}
+
+function clickMil() {
+  const sc = G.stats.scope;
+  return sc.unit === 'mil' ? sc.click : sc.click * B.MOA_IN_MIL;
+}
+function dialElev(n) {
+  const P = G.player, st = G.stats, c = clickMil();
+  const v = clamp(Math.round((P.elev + n * c) / c) * c, -st.downMil, st.upMil);
+  if (Math.abs(v - P.elev) < 1e-9) { if (n > 0) UI.log('La torreta llegó al tope: usá la retícula para lo que falte.'); return; }
+  P.elev = v;
+  G.sound.click();
+}
+function dialWind(n) {
+  const P = G.player, st = G.stats, c = clickMil();
+  P.windDial = clamp(Math.round((P.windDial + n * c) / c) * c, -st.scope.travel / 2, st.scope.travel / 2);
+  G.sound.click();
+}
+function toggleCalc() {
+  G.calcOpen = !G.calcOpen;
+  $('#calc').hidden = !G.calcOpen;
+  if (G.calcOpen) G.calcSol = UI.renderCalc(G);
+}
+function toggleHelp(force) {
+  const el = $('#help');
+  if (!el.innerHTML) el.innerHTML = UI.helpHTML();
+  el.hidden = force === undefined ? !el.hidden : !force;
+}
+function applyCalc() {
+  if (!G.calcOpen || G.diff.id !== 'asistida' || !G.calcSol) return;
+  const P = G.player, st = G.stats, c = clickMil();
+  P.elev = clamp(Math.round(G.calcSol.elevMil / c) * c, -st.downMil, st.upMil);
+  P.windDial = clamp(Math.round(G.calcSol.windMil / c) * c, -st.scope.travel / 2, st.scope.travel / 2);
+  G.sound.click();
+  UI.log(G.calcSol.elevMil > st.upMil ? 'Torretas cargadas, pero la elevación no alcanza: compensá con la retícula.' : 'Torretas cargadas con la solución.');
+}
+
+// ---------- entrada ----------
+const keys = new Set();
+G.keys = keys;
+const REPEATABLE = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyQ', 'KeyE', 'PageUp', 'PageDown']);
+addEventListener('keydown', (e) => {
+  if (G.phase !== 'play' || G.ending) return;
+  if (e.code === 'Tab') { e.preventDefault(); if (!G.paused) toggleCalc(); return; }
+  if (e.code === 'Escape') { pause(!G.paused); return; }
+  if (G.paused) return;
+  if (e.code.startsWith('Arrow') || e.code === 'Space' || e.code.startsWith('Page')) e.preventDefault();
+  if (e.repeat && !REPEATABLE.has(e.code)) return;
+  keys.add(e.code);
+  const P = G.player;
+  switch (e.code) {
+    case 'KeyZ': P.setView(P.view === 'scope' ? 'eye' : 'scope'); break;
+    case 'KeyB': P.setView(P.view === 'bino' ? 'eye' : 'bino'); break;
+    case 'ArrowUp': dialElev(1); break;
+    case 'ArrowDown': dialElev(-1); break;
+    case 'PageUp': dialElev(10); break;
+    case 'PageDown': dialElev(-10); break;
+    case 'ArrowRight': dialWind(1); break;
+    case 'ArrowLeft': dialWind(-1); break;
+    case 'KeyX': P.elev = 0; P.windDial = 0; G.sound.click(); UI.log('Torretas en cero (100 m).'); break;
+    case 'KeyQ': P.focus = clamp(P.focus / 1.1, 50, 5000); break;
+    case 'KeyE': P.focus = clamp(P.focus * 1.1, 50, 5000); break;
+    case 'KeyL': laser(); break;
+    case 'KeyT': mark(); break;
+    case 'KeyC':
+      if (P.stanceT <= 0) {
+        P.stance = P.stance === 'prone' ? 'sit' : 'prone';
+        P.stanceT = 1.2;
+        P.setView('eye');
+      }
+      break;
+    case 'KeyR':
+      if (P.reloading <= 0 && P.rounds < G.stats.mag && P.reserve > 0) { P.reloading = 3.2; G.sound.bolt(false); UI.log('Recargando…'); }
+      break;
+    case 'KeyH': toggleHelp(); break;
+    case 'KeyM': G.sound.toggleMute(); break;
+    case 'Enter': applyCalc(); break;
+    default: break;
+  }
+});
+addEventListener('keyup', (e) => keys.delete(e.code));
+addEventListener('blur', () => keys.clear());
+
+function requestLock() {
+  try {
+    const p = canvas.requestPointerLock();
+    if (p && p.catch) p.catch(() => { G.noLock = true; $('#clickto').hidden = true; });
+  } catch (e) {
+    G.noLock = true;
+    $('#clickto').hidden = true;
+  }
+}
+document.addEventListener('pointerlockerror', () => { G.noLock = true; $('#clickto').hidden = true; });
+document.addEventListener('pointerlockchange', () => {
+  G.locked = document.pointerLockElement === canvas;
+  $('#clickto').hidden = G.locked || G.noLock || G.phase !== 'play';
+  if (!G.locked && G.wasLocked && G.phase === 'play' && !G.ending && !G.paused) pause(true);
+  G.wasLocked = G.locked;
+});
+canvas.addEventListener('mousedown', (e) => {
+  if (G.phase !== 'play' || G.ending || G.paused) return;
+  G.sound.start();
+  if (!G.locked && !G.noLock) { requestLock(); return; }
+  if (e.button === 0) fire();
+  else if (e.button === 2) G.player.setView(G.player.view === 'scope' ? 'eye' : 'scope');
+});
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+addEventListener('mousemove', (e) => {
+  if (G.phase !== 'play' || G.paused || G.ending) return;
+  if (!G.locked && !G.noLock) return;
+  const P = G.player;
+  if (!P.alive) return;
+  const k = 0.0021 * (camera.fov / 55) * G.sens;
+  P.yaw += e.movementX * k;
+  P.pitch -= e.movementY * k;
+  let rel = P.yaw - P.nestYaw;
+  rel = Math.atan2(Math.sin(rel), Math.cos(rel));
+  if (rel > 0.75) P.yaw = P.nestYaw + 0.75;
+  if (rel < -0.75) P.yaw = P.nestYaw - 0.75;
+  P.pitch = clamp(P.pitch, -0.38, 0.3);
+});
+canvas.addEventListener('wheel', (e) => {
+  if (G.phase !== 'play') return;
+  e.preventDefault();
+  const P = G.player, sc = G.stats.scope;
+  if (P.view === 'scope') P.mag = clamp(P.mag * (e.deltaY < 0 ? 1.08 : 1 / 1.08), sc.minMag, sc.maxMag);
+}, { passive: false });
+
+// ---------- cuadro ----------
+let last = performance.now();
+let hudT = 0, thinkT = 0, windT = 0, calcT = 0;
+
+function update(dt) {
+  G.time += dt;
+  U.uTime.value = G.time;
+  const P = G.player;
+  if (P.alive) P.update(dt);
+
+  // Kestrel: viento en tu posición, promediado
+  const [wx, wz] = G.wind.at(P.x, P.z, G.time, 1.5);
+  const k = G.kestrel;
+  if (!k.init) { k.wx = wx; k.wz = wz; k.init = true; }
+  const a = Math.min(1, dt / 1.8);
+  k.wx += (wx - k.wx) * a;
+  k.wz += (wz - k.wz) * a;
+  k.gust = Math.max(k.gust * Math.exp(-dt / 4), Math.hypot(wx, wz));
+  k.clock = windClock(k.wx, k.wz, P.yaw);
+
+  thinkT += dt;
+  while (thinkT >= 0.1) {
+    thinkT -= 0.1;
+    for (const e of G.enemies) e.think(0.1);
+  }
+  updateShots(dt);
+  for (const e of G.enemies) e.updateVisual(dt, camera);
+  G.fx.update(dt);
+  G.world.updateFlags(G.wind, G.time);
+  for (let i = G.events.length - 1; i >= 0; i--) {
+    if (G.events[i].at <= G.time) { const ev = G.events[i]; G.events.splice(i, 1); ev.fn(); }
+  }
+  if (G.flashT > 0) G.flashT -= dt;
+  windT += dt;
+  if (windT > 0.5) { windT = 0; G.sound.setWind(Math.hypot(k.wx, k.wz)); }
+  hudT += dt;
+  if (hudT > 0.12) { hudT = 0; UI.updateHud(G); }
+  if (G.calcOpen && G.diff.id === 'asistida') {
+    calcT += dt;
+    if (calcT > 1) { calcT = 0; G.calcSol = UI.renderCalc(G); }
+  }
+  UI.drawCompass(G);
+  if (G.ending && G.time >= G.ending.at) finish(G.ending.out);
+}
+
+function updateCamera() {
+  const P = G.player;
+  const e = P.eyeTrue();
+  camera.position.set(e[0], e[1], e[2]);
+  let fov = 55;
+  if (P.view === 'scope') fov = fovFor(G.stats.scope.fovK / P.mag);
+  else if (P.view === 'bino') fov = fovFor(BINO_FOV);
+  if (Math.abs(camera.fov - fov) > 1e-6) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  let jx = 0, jy = 0;
+  if (P.bolt > 0 && G.stats.plat.action === 'bolt' && P.bolt < G.stats.boltTime - 0.25) {
+    jx = Math.sin(G.time * 31) * 0.6; jy = Math.cos(G.time * 27) * 0.5;
+  }
+  camera.rotation.y = -(P.yaw + (P.sway[0] + P.recoil[0] + jx) * MIL);
+  camera.rotation.x = P.pitch + (P.sway[1] + P.recoil[1] + jy) * MIL;
+  camera.updateMatrixWorld();
+  sky.position.copy(camera.position);
+  if (G.fpRifle) G.fpRifle.visible = P.view === 'eye';
+}
+
+function updatePost() {
+  const P = G.player, st = G.stats, u = post.uniforms;
+  const optic = P.view !== 'eye';
+  u.uScope.value = optic ? 1 : 0;
+  u.uTime.value = G.time;
+  if (P.view === 'scope') {
+    u.uFocusInv.value = P.focus >= 4900 ? 0 : 1 / P.focus;
+    u.uBlurScale.value = Math.pow(P.mag, 1.5) * 60 * PR;
+    u.uDim.value = st.kf.dim * (st.scope.maxMag >= 35 && P.mag > 28 ? 0.9 : 1);
+  } else {
+    u.uBlurScale.value = 0;
+    u.uDim.value = 1;
+  }
+  const mag = P.view === 'scope' ? P.mag : P.view === 'bino' ? 8 : 1;
+  const amp = G.biome.mirage * G.mirageK * smooth(3, 25, mag) * 2.6 * PR * clamp((G.atm.tempC - 5) / 25, 0.2, 1.4);
+  u.uMirage.value = optic ? amp : 0;
+  if (optic) {
+    const e = P.eyeTrue();
+    const fx = Math.sin(P.yaw), fz = -Math.cos(P.yaw);
+    const fd = Math.min(P.focus >= 4900 ? 1500 : P.focus, 2000);
+    const [wx, wz] = G.wind.at(e[0] + fx * fd, e[2] + fz * fd, G.time, 1.5);
+    u.uMirageDrift.value = wx * Math.cos(P.yaw) + wz * Math.sin(P.yaw);
+  }
+  u.uFlash.value = G.flashT > 0 ? (P.alive ? G.flashT * 1.5 : 0.6) : 0;
+  if (P.shake > 0) u.uShake.value.set((Math.random() - 0.5) * P.shake * 0.02, (Math.random() - 0.5) * P.shake * 0.02);
+  else u.uShake.value.set(0, 0);
+}
+
+function drawOverlay() {
+  const W = overlay.width, H = overlay.height;
+  octx.clearRect(0, 0, W, H);
+  if (G.phase !== 'play' && G.phase !== 'end') return;
+  const P = G.player, st = G.stats;
+  const radius = MASK_R * H;
+  if (P.view === 'scope') {
+    let fovV = (camera.fov * Math.PI) / 180;
+    if (!st.scope.ffp) fovV = (fovFor(st.scope.fovK / st.scope.maxMag) * Math.PI) / 180;
+    const ppm = (H / 2 / Math.tan(fovV / 2)) * MIL;
+    drawReticle(octx, W, H, ppm, st.scope.reticle, { radius });
+  } else if (P.view === 'bino') {
+    const ppm = (H / 2 / Math.tan((camera.fov * Math.PI) / 360)) * MIL;
+    drawBinoReticle(octx, W, H, ppm, { radius, laser: st.lrf.max > 0 });
+  }
+  // marcas
+  const v = new THREE.Vector3();
+  octx.font = `${Math.round(11 * (W / innerWidth))}px "IBM Plex Mono", monospace`;
+  for (const m of G.marks) {
+    v.set(m.p[0], m.p[1], m.p[2]).project(camera);
+    if (v.z > 1 || v.z < -1) continue;
+    const x = (v.x * 0.5 + 0.5) * W, y = (-v.y * 0.5 + 0.5) * H;
+    if (P.view !== 'eye' && Math.hypot(x - W / 2, y - H / 2) > radius) continue;
+    const s = 6 * (W / innerWidth);
+    octx.strokeStyle = '#e3a649';
+    octx.lineWidth = 1.5;
+    octx.beginPath(); octx.moveTo(x, y - s); octx.lineTo(x + s, y); octx.lineTo(x, y + s); octx.lineTo(x - s, y); octx.closePath(); octx.stroke();
+    if (m.dist) { octx.fillStyle = '#e3a649'; octx.fillText(`${UI.fmtInt(m.dist)} m`, x + s + 3, y + 4); }
+  }
+}
+
+function render() {
+  updateCamera();
+  updatePost();
+  renderer.setRenderTarget(rt);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  renderer.render(postScene, postCam);
+  drawOverlay();
+}
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(G.dtMax || 0.05, (now - last) / 1000);
+  last = now;
+  if (G.phase === 'play' && !G.paused) update(dt);
+  if ((G.phase === 'play' || G.phase === 'end') && G.player) render();
+}
+
+// ---------- inicio ----------
+UI.topoBackground();
+UI.initMenu(G, goArmory);
+UI.show('menu');
+requestAnimationFrame(frame);
+
+// Ayudas para probar desde la consola.
+G.debug = {
+  placeAt: (x, z) => placeNest(G.nestMap.evaluate(x, z)),
+  reveal: () => G.enemies.map((e) => ({ x: Math.round(e.x), z: Math.round(e.z), dist: Math.round(e.dist0), state: e.state, detect: +e.detect.toFixed(2) })),
+  lookAt: (i = 0) => {
+    const e = G.enemies[i], P = G.player, pe = P.eyeTrue();
+    const c = e.centerSurf();
+    P.yaw = Math.atan2(c[0] - pe[0], -(c[2] - pe[2]));
+    P.pitch = Math.atan2(G.world.toTrueY(c[0], c[1], c[2]) - pe[1], Math.hypot(c[0] - pe[0], c[2] - pe[2]));
+  },
+  goArmory, openNest,
+};
