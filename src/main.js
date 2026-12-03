@@ -515,14 +515,10 @@ async function openNest() {
     const cv = old.cloneNode();
     old.replaceWith(cv);
     G.nestMap = new NestMap(cv, G);
-    G.nestMap.onSelect = (sel) => UI.nestInfo(G, sel, placeNest);
   }
-  if (G.nestMap.heatBand !== G.rangeBand().join('-')) {
-    // cambió el alcance del rifle: se recalcula el mapa y el punto elegido
-    G.nestMap.computeHeat();
-    if (G.nestMap.sel) G.nestMap.sel = G.nestMap.evaluate(G.nestMap.sel.x, G.nestMap.sel.z);
-  }
-  UI.nestInfo(G, G.nestMap.sel, placeNest);
+  // el nido no se elige: se sortea cada vez
+  G.nestMap.sel = G.nestMap.pickRandom();
+  UI.nestInfo(G, G.nestMap.sel || { ok: false, reason: 'No encontré un nido con vista en este mapa. Probá con otro terreno.' }, placeNest);
   requestAnimationFrame(() => G.nestMap.draw());
 }
 
@@ -550,7 +546,7 @@ function cleanupMission() {
   if (document.pointerLockElement) document.exitPointerLock();
 }
 
-function placeNest(sel, layout = null) {
+function placeNest(sel, layout = null, tries = 0) {
   cleanupMission();
   G.nestSel = sel;
   const w = G.world;
@@ -584,10 +580,13 @@ function placeNest(sel, layout = null) {
   w.trimAround(x, z, 20);
   const spots = layout ? [] : pickEnemySpots(G, cfg().enemies);
   if (!spots.length && !layout) {
+    // desde este nido nadie te ve a distancia de tiro: se sortea otro
+    const other = tries < 8 ? G.nestMap?.pickRandom() : null;
+    if (other) return placeNest(other, null, tries + 1);
     w.setCurve(0, 0, false);
     U.uInvTwoR.value = 0;
     UI.show('nest');
-    UI.nestInfo(G, { ok: false, reason: 'Ningún tirador enemigo encuentra posición con vista a este nido. Elegí un punto con más vista alrededor (más verde en el mapa).' }, placeNest);
+    UI.nestInfo(G, { ok: false, reason: 'No encontré posiciones enemigas con vista a tu nido. Volvé a intentar.' }, placeNest);
     return;
   }
   for (const s of spots) w.clearLane(s.x, s.z, s.yaw, 6);

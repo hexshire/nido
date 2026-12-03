@@ -101,7 +101,7 @@ legend { padding: 0 6px; }
 /* nido */
 .nest-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
 .map-box { min-width: 0; }
-#nest-canvas { width: min(100%, calc(100vh - 140px)); aspect-ratio: 1; display: block; border: 1px solid var(--line); border-radius: 4px; cursor: crosshair; image-rendering: auto; }
+#nest-canvas { width: min(100%, calc(100vh - 140px)); aspect-ratio: 1; display: block; border: 1px solid var(--line); border-radius: 4px; image-rendering: auto; }
 #nest-info { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 
 /* carga */
@@ -181,7 +181,7 @@ legend { padding: 0 6px; }
   <div class="wrap">
     <header class="brand">
       <h1>NID<span>O</span></h1>
-      <p>Francotirador contra francotirador. <b>Balística real</b>: viento por zonas, foco, densidad del aire, Coriolis, giro de la bala y curvatura de la Tierra. Elegís tu nido y no te movés de ahí.</p>
+      <p>Francotirador contra francotirador. <b>Balística real</b>: viento por zonas, foco, densidad del aire, Coriolis, giro de la bala y curvatura de la Tierra. Te toca un nido por sorteo y no te movés de ahí.</p>
     </header>
     <div class="menu-grid">
       <fieldset id="opt-biome"><legend class="label">Terreno</legend></fieldset>
@@ -222,7 +222,7 @@ legend { padding: 0 6px; }
   <div class="wrap">
     <div class="bar">
       <button class="btn ghost" id="nest-back">← Armería</button>
-      <h2>Elegí tu nido</h2>
+      <h2>Tu nido</h2>
       <span class="cond" id="nest-cond"></span>
     </div>
     <div class="nest-grid">
@@ -244,7 +244,7 @@ legend { padding: 0 6px; }
       <button class="btn" id="p-help">Controles</button>
       <button class="btn" id="p-mute">Sonido: sí</button>
       <button class="btn" id="p-gfx">Gráficos: altos</button>
-      <button class="btn" id="p-nest">Cambiar nido</button>
+      <button class="btn" id="p-nest">Sortear otro nido</button>
       <button class="btn" id="p-menu">Menú</button>
     </div>
     <p class="fine">El juego queda congelado mientras está en pausa.</p>

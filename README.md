@@ -1,6 +1,6 @@
 # Nido
 
-Juego 3D de francotirador contra francotirador, en el navegador. Elegís tu nido en un mapa, te quedás ahí y tenés que encontrar a los tiradores enemigos antes de que ellos te encuentren a vos.
+Juego 3D de francotirador contra francotirador, en el navegador. Te toca un nido por sorteo, te quedás ahí y tenés que encontrar a los tiradores enemigos antes de que ellos te encuentren a vos.
 
 **Jugar:** https://hexshire.github.io/nido/
 
@@ -12,7 +12,7 @@ Si es tu primera vez, empezá por la **Escuela de tiro** (botón en el menú): u
 
 1. Elegís terreno (desierto, selva o ciudad en ruinas), hora, dificultad y cuántos tiradores enemigos.
 2. En la armería armás el rifle: plataforma, largo de cañón, munición, culata, apoyo, freno o supresor, mira, riel, killflash, telémetro y camuflaje. Cada pieza cambia la balística, el peso, el retroceso y cuánto te delata.
-3. En el mapa topográfico elegís el nido, en cualquier parte. El mapa te muestra cuánto se ve alrededor, cuánta cobertura tenés y si quedás recortado contra el cielo. Los tiradores enemigos quedan repartidos al azar en cualquier dirección, siempre a una distancia que tu rifle alcanza.
+3. El nido no se elige: te toca uno por sorteo, y a los tiradores enemigos también. Quedan repartidos al azar en cualquier dirección, siempre a una distancia que tu rifle alcanza. El mapa te muestra dónde caíste, cuánto se ve alrededor, cuánta cobertura tenés y si quedás recortado contra el cielo.
 4. Buscás a los tiradores con los binoculares y marcás cada uno con **T**. Quedan numerados, con su distancia y una flecha que te lleva de vuelta, así el primer disparo no te obliga a buscar de nuevo al resto.
 5. Una vez instalado girás los 360°, pero te podés reacomodar solo unos 3 metros. Moverte, disparar sin supresor o que brille tu mira ayuda a que te encuentren.
 
