@@ -13,6 +13,7 @@ import { NestMap } from './nestmap.js';
 import * as UI from './ui.js';
 import { rng, gauss, clamp, smooth, lerp } from './noise.js';
 import { Tutorial, findTutorialLayout } from './tutorial.js';
+import { loadBiomeTextures } from './textures.js';
 
 // El tutorial usa siempre las mismas condiciones y el rifle de fábrica.
 const TUT = { biome: 'desierto', time: 'manana', diff: 'asistida', enemies: 0 };
@@ -368,6 +369,7 @@ async function prepareWorld(seed = null) {
   G.wind = makeWind(G.biome, G.rand);
   G.wind.applyUniforms();
   setupSky();
+  loadBiomeTextures(G.biome.id, G.world);
   G.nestMap = null;
 }
 

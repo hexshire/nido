@@ -65,4 +65,4 @@ Después abrí http://localhost:8000.
 
 ## Licencia
 
-MIT
+MIT para el código. Las texturas de `assets/tex` son de [Poly Haven](https://polyhaven.com) (CC0).

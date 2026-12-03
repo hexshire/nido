@@ -11,4 +11,6 @@ sed -n '/<!--ARTIFACT-START-->/,/<!--ARTIFACT-END-->/p' index.html | sed '1d;$d'
 for f in src/*.js; do
   sed "s#from 'three'#from '$THREE_URL'#" "$f" > "dist/$f"
 done
+mkdir -p dist/assets/tex
+cp assets/tex/*.jpg dist/assets/tex/
 echo "listo: dist/"

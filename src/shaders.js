@@ -26,6 +26,13 @@ export const U = {
   tSunDepth: { value: null },
   uSunMat: { value: new THREE.Matrix4() },
   uSunBias: { value: new THREE.Vector3(0.001, 1 / 4096, 0) }, // sesgo, tamaño de texel, activa
+  // texturas fotográficas (se cargan aparte; uTexOn = 0 mientras no estén)
+  tGround: { value: null },
+  tGroundN: { value: null },
+  tRock: { value: null },
+  tWall: { value: null },
+  uTexOn: { value: 0 },
+  uTexScale: { value: new THREE.Vector2(3, 5) }, // metros por repetición: suelo, roca
 };
 
 // Mismo campo de viento que wind.js (sin el perfil de altura).
@@ -73,6 +80,8 @@ ${ATMOS_UNIFORMS}
 varying vec3 vWPos; varying float vShade;
 ${NOISE_GLSL}
 float bumpH(vec2 p) { return vnoise(p * 1.3) * 0.5 + vnoise(p * 4.1) * 0.25 + vnoise(p * 13.0) * 0.1; }
+uniform sampler2D tGround; uniform sampler2D tGroundN; uniform sampler2D tRock; uniform sampler2D tWall;
+uniform float uTexOn; uniform vec2 uTexScale;
 uniform sampler2D tSunDepth; uniform mat4 uSunMat; uniform vec3 uSunBias; uniform vec2 uCurveCenter;
 // Sombra del sol: mapa de profundidad visto desde el sol, con 5 muestras para suavizar el borde.
 float sunShadow(vec3 wp) {
@@ -98,20 +107,42 @@ const FRAG_COLOR = /* glsl */ `
   #ifdef KIND_TERRAIN
     // manchas grandes, granos medianos y arena fina que solo se ve de cerca
     float n1 = fbm4(vWPos.xz * 0.045);
-    float n2 = vnoise(vWPos.xz * 1.7);
-    float n3 = vnoise(vWPos.xz * 9.0);
-    float midK = 1.0 - smoothstep(150.0, 800.0, dCam);
-    float nearK = 1.0 - smoothstep(15.0, 80.0, dCam);
     diffuseColor.rgb *= 0.84 + 0.34 * n1;
-    diffuseColor.rgb *= 1.0 + (n2 - 0.5) * 0.24 * midK + (n3 - 0.5) * 0.2 * nearK;
+    if (uTexOn > 0.5) {
+      // foto del suelo a dos escalas (de cerca y de lejos, para que no se note la repetición)
+      // y foto de roca en las pendientes
+      vec3 gN = normalize((vec4(normalize(vNormal), 0.0) * viewMatrix).xyz);
+      float farMix = smoothstep(35.0, 380.0, dCam);
+      vec2 uvA = vWPos.xz / uTexScale.x;
+      vec3 tF = mix(texture2D(tGround, uvA).rgb, texture2D(tGround, uvA / 9.3 + 0.37).rgb, farMix);
+      vec2 uvR = vec2(vWPos.x + vWPos.z, vWPos.y * 1.6 + (vWPos.x - vWPos.z) * 0.35) / uTexScale.y;
+      vec3 tR = mix(texture2D(tRock, uvR).rgb, texture2D(tRock, uvR / 7.7 + 0.21).rgb, farMix);
+      float rockK = smoothstep(0.2, 0.45, 1.0 - gN.y) * step(0.01, uStrata);
+      diffuseColor.rgb *= mix(tF, tR, rockK) * 2.0;
+    } else {
+      float n2 = vnoise(vWPos.xz * 1.7);
+      float n3 = vnoise(vWPos.xz * 9.0);
+      float midK = 1.0 - smoothstep(150.0, 800.0, dCam);
+      float nearK = 1.0 - smoothstep(15.0, 80.0, dCam);
+      diffuseColor.rgb *= 1.0 + (n2 - 0.5) * 0.24 * midK + (n3 - 0.5) * 0.2 * nearK;
+    }
   #endif
-  #ifdef KIND_TRUNK
+  #if defined(KIND_TRUNK) && !defined(USE_MAP)
     float bk = vnoise(vec2((vWPos.x + vWPos.z) * 11.0, vWPos.y * 1.4)) * 0.7 + vnoise(vec2((vWPos.x - vWPos.z) * 5.0, vWPos.y * 6.0)) * 0.3;
     diffuseColor.rgb *= 0.6 + 0.66 * bk;
   #endif
   #ifdef KIND_ROCK
     vec2 rk = vWPos.xz * 2.3 + vWPos.y * vec2(1.7, 1.1);
-    diffuseColor.rgb *= 0.68 + 0.6 * fbm4(rk * 0.6);
+    if (uTexOn > 0.5) {
+      // foto de roca proyectada por los tres ejes, mezclada según hacia dónde mira la cara
+      vec3 rN = abs(normalize((vec4(normalize(vNormal), 0.0) * viewMatrix).xyz));
+      rN /= (rN.x + rN.y + rN.z);
+      float sR = uTexScale.y * 0.45;
+      vec3 tr = texture2D(tRock, vWPos.zy / sR).rgb * rN.x + texture2D(tRock, vWPos.xz / sR).rgb * rN.y + texture2D(tRock, vWPos.xy / sR).rgb * rN.z;
+      diffuseColor.rgb *= tr * 2.0 * (0.85 + 0.3 * fbm4(rk * 0.3));
+    } else {
+      diffuseColor.rgb *= 0.68 + 0.6 * fbm4(rk * 0.6);
+    }
     diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.78, 0.84, 0.7), smoothstep(0.55, 0.8, vnoise(rk * 0.21)) * 0.5);
   #endif
   #ifdef KIND_WATER
@@ -160,9 +191,15 @@ const FRAG_BUMP = /* glsl */ `
     diffuseColor.rgb *= mix(1.0, 0.62 + 0.62 * band, steep);
   }
   if (kB > 0.005) {
-    vec2 pB = vWPos.xz; float eB = 0.1;
-    float h0 = bumpH(pB), hx = bumpH(pB + vec2(eB, 0.0)), hz = bumpH(pB + vec2(0.0, eB));
-    vec3 off = vec3(-(hx - h0) / eB, 0.0, -(hz - h0) / eB) * kB;
+    vec3 off;
+    if (uTexOn > 0.5) {
+      vec3 nt = texture2D(tGroundN, vWPos.xz / uTexScale.x).xyz * 2.0 - 1.0;
+      off = vec3(nt.x, 0.0, -nt.y) * kB * 2.2;
+    } else {
+      vec2 pB = vWPos.xz; float eB = 0.1;
+      float h0 = bumpH(pB), hx = bumpH(pB + vec2(eB, 0.0)), hz = bumpH(pB + vec2(0.0, eB));
+      off = vec3(-(hx - h0) / eB, 0.0, -(hz - h0) / eB) * kB;
+    }
     normal = normalize(normal + (viewMatrix * vec4(off, 0.0)).xyz);
   }
 }
@@ -194,6 +231,11 @@ const FRAG_BUMP = /* glsl */ `
     vec3 skyc = mix(mix(uFogCol, uSunFog, pow(sdB, 6.0) * 0.65), uSkyTop, clamp(rdB.y * 1.6, 0.0, 1.0));
     float whole = smoothstep(0.3, 0.5, vnoise(vec2(along * 0.25, vWPos.y * 0.3) + 11.0)); // tramos con vidrios rotos
     totalEmissiveRadiance += (skyc * fr * 0.6 + uSunCol * pow(sdB, 90.0) * 4.0) * glass * whole;
+  }
+  if (uTexOn > 0.5) {
+    // foto de hormigón: en paredes sigue el muro, en techos el piso
+    vec3 tw = mix(texture2D(tWall, vWPos.xz / 3.4).rgb, texture2D(tWall, vec2(along, vWPos.y) / 3.4).rgb, wall);
+    diffuseColor.rgb *= mix(tw * 2.0, vec3(1.0), glass);
   }
   // mugre: chorreado en las paredes y manchas en los techos
   float streak = vnoise(vec2(along * 0.9, vWPos.y * 0.11)) * 0.65 + vnoise(vec2(along * 0.15, vWPos.y * 0.6)) * 0.35;
@@ -425,7 +467,7 @@ export function opticMaterial() {
         // Color: algo más de contraste y saturación, sombras apenas frías
         if (uFx > 0.5) {
           float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-          col = mix(vec3(l), col, 1.14);
+          col = mix(vec3(l), col, 1.07);
           col = pow(max(col, 0.0) / 0.18, vec3(1.07)) * 0.18;
           col += (1.0 - smoothstep(0.0, 0.25, l)) * vec3(-0.003, 0.0, 0.006);
         }

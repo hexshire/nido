@@ -688,8 +688,8 @@ export class World {
     this.palette = {
       ground: (x, z, h, sl, nv) => {
         const f = this.forest(x, z);
-        const c = mixHex(0x4a6630, 0x5a7c36, 0.5 + nv);
-        c.lerp(new THREE.Color(0x7a9a42), (1 - f) * 0.55);
+        const c = mixHex(0x45532b, 0x56672f, 0.5 + nv);
+        c.lerp(new THREE.Color(0x6b7c3d), (1 - f) * 0.5);
         const dz = Math.abs(z - this.riverZ(x));
         if (dz < 60) c.lerp(new THREE.Color(0x6a5a3e), smooth(60, 18, dz) * 0.85);
         if (sl > 0.5) c.lerp(new THREE.Color(0x5b5a3c), smooth(0.5, 1, sl) * 0.6);
