@@ -389,7 +389,7 @@ export class Tutorial {
       {
         title: 'En una misión de verdad', space: true,
         enter: () => { G.marks = []; },
-        text: () => `Los blancos se esconden y te devuelven el fuego. Si escuchás un <b>chasquido</b> y después un <b>estampido</b>, te están tirando: la franja roja de la brújula marca de dónde vino. Quedate quieto, buscalo con los binoculares (${kbd('B')}) y disparale primero.`,
+        text: () => `Los blancos se esconden y te devuelven el fuego. Si escuchás un <b>chasquido</b> y después un <b>estampido</b>, te están tirando: la franja roja de la brújula marca de dónde vino. Quedate quieto y buscalos con los binoculares (${kbd('B')}). Marcá cada uno con ${kbd('T')} antes de tirar: después volvés a cualquiera con las teclas ${kbd('1')} a ${kbd('9')}, sin tener que buscarlo de nuevo.`,
       },
     ];
   }

@@ -13,7 +13,8 @@ Si es tu primera vez, empezá por la **Escuela de tiro** (botón en el menú): u
 1. Elegís terreno (desierto, selva o ciudad en ruinas), hora, dificultad y cuántos tiradores enemigos.
 2. En la armería armás el rifle: plataforma, largo de cañón, munición, culata, apoyo, freno o supresor, mira, riel, killflash, telémetro y camuflaje. Cada pieza cambia la balística, el peso, el retroceso y cuánto te delata.
 3. En el mapa topográfico elegís el nido. El mapa te muestra qué parte de la zona enemiga ves, cuánta cobertura tenés y si quedás recortado contra el cielo.
-4. Una vez instalado te podés reacomodar solo unos 3 metros. Moverte, disparar sin supresor o que brille tu mira ayuda a que te encuentren.
+4. Buscás a los tiradores con los binoculares y marcás cada uno con **T**. Quedan numerados, con su distancia y una flecha que te lleva de vuelta, así el primer disparo no te obliga a buscar de nuevo al resto.
+5. Una vez instalado te podés reacomodar solo unos 3 metros. Moverte, disparar sin supresor o que brille tu mira ayuda a que te encuentren.
 
 ## Balística
 
@@ -44,7 +45,8 @@ En dificultad asistida tenés una calculadora balística. En realista, una tarje
 | Q / E | Foco |
 | L | Telémetro láser |
 | B | Binoculares |
-| T | Marcar un punto |
+| T | Marcar un blanco (otra vez sobre la marca: la borra) |
+| 1 a 9 | Ir a un blanco marcado |
 | Tab | Calculadora o tarjeta de datos |
 | W A S D | Reacomodarte en el nido |
 | C | Acostado o sentado |

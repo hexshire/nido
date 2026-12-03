@@ -310,7 +310,8 @@ export function updateHud(G) {
   $('#mission').innerHTML = `<div class="t">${G.tutorial ? 'Escuela de tiro' : 'Misión'}</div>
     <div>${G.tutorial ? `<span class="k">Placas</span> ${plates} de 3 con impacto` : `<span class="k">Tiradores</span> ${alive} de ${G.enemies.length} activos`}</div>
     <div><span class="k">Tiempo</span> ${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}</div>
-    <div><span class="k">Disparos</span> ${G.score.shots} · <span class="k">impactos</span> ${G.score.hits}</div>`;
+    <div><span class="k">Disparos</span> ${G.score.shots} · <span class="k">impactos</span> ${G.score.hits}</div>
+    ${G.pins.length ? `<div class="k" style="margin-top:5px">Blancos marcados</div>${G.pins.map((m) => `<div${m.n === G.pinSel ? ' class="pin-sel"' : ''}><b>${m.n}</b> · ${m.dist ? fmtInt(m.dist) + ' m' : 'sin medir'} · ${fmtInt(deg(m.az))}°</div>`).join('')}` : G.tutorial ? '' : '<div class="k" style="margin-top:5px">T: marcar un blanco</div>'}`;
   const unit = st.scope.unit;
   const show = (mil) => unit === 'mil' ? `${fmt(Math.abs(mil), 1)} MIL` : `${fmt(Math.abs(mil) / B.MOA_IN_MIL, 2)} MOA`;
   const clicks = (mil) => Math.round(Math.abs(mil) / (unit === 'mil' ? st.scope.click : st.scope.click * B.MOA_IN_MIL));
@@ -388,6 +389,17 @@ export function drawCompass(G) {
     x.fillStyle = '#e3a649';
     x.beginPath(); x.moveTo(px, 3 * dpr); x.lineTo(px + 4 * dpr, 9 * dpr); x.lineTo(px, 15 * dpr); x.lineTo(px - 4 * dpr, 9 * dpr); x.fill();
   }
+  // blancos marcados (con su número)
+  x.font = `700 ${10 * dpr}px "IBM Plex Mono", monospace`;
+  for (const m of G.pins) {
+    const px = toX(m.az);
+    if (px < 0 || px > W) continue;
+    const sel = m.n === G.pinSel;
+    x.fillStyle = sel ? '#ffd98a' : '#e3a649';
+    x.beginPath(); x.arc(px, 8 * dpr, 7 * dpr, 0, 6.283); x.fill();
+    x.fillStyle = '#14160f';
+    x.fillText(String(m.n), px, 11.5 * dpr);
+  }
   x.fillStyle = '#e3a649';
   x.beginPath(); x.moveTo(W / 2, H); x.lineTo(W / 2 - 5 * dpr, H - 7 * dpr); x.lineTo(W / 2 + 5 * dpr, H - 7 * dpr); x.fill();
 }
@@ -448,7 +460,8 @@ export function helpHTML() {
     <kbd>Q / E</kbd><span>Foco (paralaje) más cerca / más lejos</span>
     <kbd>L</kbd><span>Telémetro láser al centro de la vista</span>
     <kbd>B</kbd><span>Binoculares</span>
-    <kbd>T</kbd><span>Marcar un punto</span>
+    <kbd>T</kbd><span>Marcar un blanco (otra vez sobre la marca: la borra)</span>
+    <kbd>1 … 9</kbd><span>Ir a un blanco marcado: flecha hacia él y su distancia en la calculadora</span>
     <kbd>Tab</kbd><span>Calculadora (asistida) o tarjeta de datos (realista)</span>
     <kbd>W A S D</kbd><span>Reacomodarte dentro del nido (pocos metros)</span>
     <kbd>C</kbd><span>Acostado o sentado</span>

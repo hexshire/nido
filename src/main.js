@@ -37,6 +37,8 @@ const G = {
   enemies: [],
   shots: [],
   marks: [],
+  pins: [],
+  pinSel: 0,
   soundMarks: [],
   events: [],
   score: { shots: 0, hits: 0, kills: 0, longest: 0, firstRound: 0 },
@@ -503,6 +505,8 @@ function cleanupMission() {
   G.motes = null;
   G.shots = [];
   G.marks = [];
+  G.pins = [];
+  G.pinSel = 0;
   G.soundMarks = [];
   G.events = [];
   G.ending = null;
@@ -586,6 +590,7 @@ function placeNest(sel, layout = null) {
     return;
   }
   UI.log(`Nido instalado. ${spots.length} ${spots.length === 1 ? 'tirador enemigo' : 'tiradores enemigos'} en la zona norte. H: controles.`);
+  UI.log('Buscá primero y marcá cada blanco con T. Después pasás de uno a otro con las teclas 1 a 9, sin volver a buscar.');
   if (spots.length < G.settings.enemies) UI.log('Hay menos tiradores de los pedidos: no todos encontraron vista a tu nido.');
   if (G.player.skylineRisk) UI.log('Ojo: desde algún punto enemigo quedás recortado contra el cielo.', 'warn');
 }
@@ -863,6 +868,7 @@ function impact(s, p, hit, target) {
     G.sound.impact(dist / G.atm.c, 'hit', clamp(300 / dist, 0.15, 0.6));
     G.fx.puff(p, { color: G.biome.dust, size: 0.9, life: 1.3, opacity: 0.6 });
     UI.log(`Blanco neutralizado a ${UI.fmtInt(dist)} m.`, 'ok');
+    dropPinsAt(e.x, e.z);
     for (const o of G.enemies) if (!o.dead) { o.alert = 1; o.detect += 0.15; }
     if (G.enemies.every((o) => o.dead)) {
       G.ending = { at: G.time + 2.5, out: { win: true, text: `Neutralizaste ${G.enemies.length === 1 ? 'al tirador' : `a los ${G.enemies.length} tiradores`}. El más lejano estaba a ${UI.fmtInt(Math.max(...G.enemies.map((o) => o.dist0)))} m.` } };
@@ -921,13 +927,65 @@ function laser() {
   UI.log(`Telémetro: ${UI.fmtInt(dist)} m${res.mat === 'leaf' ? ' (rebotó en vegetación)' : ''}`);
   if (G.calcOpen) G.calcSol = UI.renderCalc(G);
 }
+// Blancos marcados por el jugador: numerados del 1 al 9, quedan hasta que los borrás o cae el tirador.
+const pinV = new THREE.Vector3();
+function pinUnderCross() {
+  const W = overlay.width, H = overlay.height, k = W / innerWidth;
+  let best = null, bd = (G.player.view === 'eye' ? 14 : 22) * k;
+  for (const m of G.pins) {
+    pinV.set(m.p[0], m.p[1], m.p[2]).project(camera);
+    if (pinV.z > 1 || pinV.z < -1) continue;
+    const d = Math.hypot(pinV.x * 0.5 * W, pinV.y * 0.5 * H);
+    if (d < bd) { bd = d; best = m; }
+  }
+  return best;
+}
 function mark() {
+  const P = G.player, st = G.stats;
+  updateCamera();
+  const old = pinUnderCross();
+  if (old) {
+    G.pins = G.pins.filter((m) => m !== old);
+    if (G.pinSel === old.n) G.pinSel = 0;
+    G.sound.click();
+    UI.log(`Marca ${old.n} borrada.`);
+    return;
+  }
+  if (G.pins.length >= 9) { UI.log('Ya tenés 9 marcas: apuntá a una y apretá T para borrarla.'); return; }
+  let n = 1;
+  while (G.pins.some((m) => m.n === n)) n++;
+  // Si el rayo no toca nada (un blanco recortado contra el cielo), queda marcada la dirección, sin distancia.
   const res = rangeAlong(4000);
-  if (!res) { UI.log('No hay nada para marcar ahí.'); return; }
-  const P = G.player;
-  G.marks.push({ p: res.p, dist: G.stats.lrf.max ? res.dist : null, az: P.yaw });
-  if (G.marks.length > 6) G.marks.shift();
+  const { o, d } = viewRay();
+  const p = res ? res.p : [o[0] + d[0] * 1500, o[1] + d[1] * 1500, o[2] + d[2] * 1500];
+  const dist = res && st.lrf.max && res.dist <= st.lrf.max ? res.dist : null;
+  G.pins.push({ n, p, dist, az: P.yaw, incl: (P.pitch * 180) / Math.PI });
+  G.pins.sort((a, b) => a.n - b.n);
   G.sound.click();
+  UI.log(`Blanco ${n} marcado${dist ? ` a ${UI.fmtInt(dist)} m` : ''}. Tecla ${n} para volver a él.`);
+}
+function selectPin(n) {
+  const m = G.pins.find((q) => q.n === n);
+  if (!m) return;
+  G.pinSel = n;
+  G.sound.click();
+  if (!m.dist) { UI.log(`Blanco ${n}: seguí la flecha. No tiene distancia medida.`); return; }
+  G.player.lastRange = { dist: m.dist, az: m.az, incl: m.incl, p: m.p };
+  UI.log(G.diff.id === 'asistida' ? `Blanco ${n}: ${UI.fmtInt(m.dist)} m cargados en la calculadora (Tab). Seguí la flecha.` : `Blanco ${n}: ${UI.fmtInt(m.dist)} m. Seguí la flecha.`);
+  if (G.calcOpen) G.calcSol = UI.renderCalc(G);
+}
+function dropPinsAt(x, z) {
+  const o = G.player.eyeTrue();
+  const gone = G.pins.filter((m) => {
+    if (m.dist) return Math.hypot(m.p[0] - x, m.p[2] - z) < 5;
+    // marca sin distancia: cuenta si su dirección pasa a menos de 4 m del tirador
+    const dx = m.p[0] - o[0], dz = m.p[2] - o[2], L = Math.hypot(dx, dz) || 1;
+    const ex = x - o[0], ez = z - o[2];
+    return (ex * dx + ez * dz) / L > 0 && Math.abs(ex * dz - ez * dx) / L < 4;
+  });
+  if (!gone.length) return;
+  G.pins = G.pins.filter((m) => !gone.includes(m));
+  if (gone.some((m) => m.n === G.pinSel)) G.pinSel = 0;
 }
 
 function clickMil() {
@@ -992,6 +1050,9 @@ addEventListener('keydown', (e) => {
     case 'KeyE': P.focus = clamp(P.focus * 1.1, 50, 5000); break;
     case 'KeyL': laser(); break;
     case 'KeyT': mark(); break;
+    case 'Digit1': case 'Digit2': case 'Digit3': case 'Digit4': case 'Digit5': case 'Digit6': case 'Digit7': case 'Digit8': case 'Digit9':
+    case 'Numpad1': case 'Numpad2': case 'Numpad3': case 'Numpad4': case 'Numpad5': case 'Numpad6': case 'Numpad7': case 'Numpad8': case 'Numpad9':
+      selectPin(+e.code.slice(-1)); break;
     case 'KeyC':
       if (P.stanceT <= 0) {
         P.stance = P.stance === 'prone' ? 'sit' : 'prone';
@@ -1193,6 +1254,76 @@ function drawOverlay() {
     const lab = m.label ?? (m.dist ? `${UI.fmtInt(m.dist)} m` : null);
     if (lab) { octx.fillStyle = '#e3a649'; octx.fillText(lab, x + s + 3, y + 4); }
   }
+  // blancos marcados: una punta arriba del punto (no lo tapa) o una flecha en el borde si quedó fuera de la vista
+  if (!G.pins.length) return;
+  const k = W / innerWidth;
+  octx.save();
+  octx.textAlign = 'center';
+  octx.textBaseline = 'middle';
+  octx.lineJoin = 'round';
+  octx.font = `700 ${Math.round(12 * k)}px "IBM Plex Mono", monospace`;
+  const text = (s, x, y, col) => {
+    octx.lineWidth = 3.5 * k; octx.strokeStyle = 'rgba(10,12,10,0.85)'; octx.strokeText(s, x, y);
+    octx.fillStyle = col; octx.fillText(s, x, y);
+  };
+  const col = (m) => (m.n === G.pinSel ? '#ffd98a' : '#e3a649');
+  const label = (m) => (m.dist ? `${m.n} · ${UI.fmtInt(m.dist)} m` : String(m.n));
+  const paint = (m, fill) => {
+    const lw = (fill ? 2.4 : 1.8) * k;
+    octx.lineWidth = lw + 2.5 * k; octx.strokeStyle = 'rgba(10,12,10,0.8)'; octx.stroke();
+    octx.lineWidth = lw; octx.strokeStyle = octx.fillStyle = col(m);
+    if (fill) octx.fill();
+    octx.stroke();
+  };
+  const inside = [], outside = [];
+  for (const m of G.pins) {
+    v.set(m.p[0], m.p[1], m.p[2]).applyMatrix4(camera.matrixWorldInverse);
+    const front = v.z < 0, ang = Math.atan2(-v.y, v.x);
+    v.set(m.p[0], m.p[1], m.p[2]).project(camera);
+    const x = (v.x * 0.5 + 0.5) * W, y = (-v.y * 0.5 + 0.5) * H;
+    const inView = front && (P.view === 'eye'
+      ? Math.abs(x - W / 2) < W / 2 - 30 * k && Math.abs(y - H / 2) < H / 2 - 64 * k
+      : Math.hypot(x - W / 2, y - H / 2) < radius - 20 * k);
+    if (inView) inside.push({ m, x, y }); else outside.push({ m, ang });
+  }
+  // a la vista: punta arriba del punto; las etiquetas se apilan si se pisan
+  const boxes = [];
+  for (const { m, x, y } of inside) {
+    const sel = m.n === G.pinSel, s = 6 * k, gap = 10 * k, lab = label(m);
+    octx.beginPath(); octx.moveTo(x - s, y - gap - s); octx.lineTo(x, y - gap); octx.lineTo(x + s, y - gap - s);
+    if (sel) octx.closePath();
+    paint(m, sel);
+    const hw = octx.measureText(lab).width / 2 + 3 * k, hh = 7 * k;
+    let ty = y - gap - s - 9 * k;
+    while (boxes.some((q) => Math.abs(q.x - x) < q.hw + hw && Math.abs(q.y - ty) < 2 * hh)) ty -= 2 * hh;
+    boxes.push({ x, y: ty, hw });
+    text(lab, x, ty, col(m));
+  }
+  // fuera de la vista: flecha en el borde (o en el borde del lente), separadas entre sí
+  outside.sort((p, q) => p.ang - q.ang);
+  const reach = (ang) => {
+    if (P.view !== 'eye') return radius - 16 * k;
+    return Math.min((W / 2 - 26 * k) / Math.max(1e-6, Math.abs(Math.cos(ang))), (H / 2 - 64 * k) / Math.max(1e-6, Math.abs(Math.sin(ang))));
+  };
+  let prev = -Infinity;
+  for (const o of outside) {
+    const sep = (24 * k) / reach(o.ang);
+    if (o.ang - prev < sep) o.ang = prev + sep;
+    prev = o.ang;
+    const m = o.m, sel = m.n === G.pinSel, lab = label(m);
+    const dx = Math.cos(o.ang), dy = Math.sin(o.ang), r = reach(o.ang);
+    const ex = W / 2 + dx * r, ey = H / 2 + dy * r, s = 10 * k;
+    octx.beginPath();
+    octx.moveTo(ex, ey);
+    octx.lineTo(ex - dx * s * 1.5 - dy * s * 0.8, ey - dy * s * 1.5 + dx * s * 0.8);
+    octx.lineTo(ex - dx * s * 1.5 + dy * s * 0.8, ey - dy * s * 1.5 - dx * s * 0.8);
+    octx.closePath();
+    paint(m, sel);
+    const tw = octx.measureText(lab).width / 2 + 6 * k;
+    const back = s * 1.5 + 8 * k + Math.abs(dx) * tw;
+    text(lab, ex - dx * back, ey - dy * back, col(m));
+  }
+  octx.restore();
 }
 
 function render() {
@@ -1230,5 +1361,5 @@ G.debug = {
     P.yaw = Math.atan2(c[0] - pe[0], -(c[2] - pe[2]));
     P.pitch = Math.atan2(G.world.toTrueY(c[0], c[1], c[2]) - pe[1], Math.hypot(c[0] - pe[0], c[2] - pe[2]));
   },
-  goArmory, openNest, startTutorial,
+  goArmory, openNest, startTutorial, dropPinsAt,
 };
