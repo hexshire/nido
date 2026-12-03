@@ -106,3 +106,51 @@ export class FX {
     return s;
   }
 }
+
+// Polvo o polen flotando cerca de la cámara: se lo lleva el viento, así que también lo delata.
+export class Motes {
+  constructor(scene, biome, n = 320) {
+    this.scene = scene;
+    this.n = n;
+    this.box = [34, 7, 34];
+    const pos = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      pos[i * 3] = (Math.random() - 0.5) * this.box[0];
+      pos[i * 3 + 1] = Math.random() * this.box[1];
+      pos[i * 3 + 2] = (Math.random() - 0.5) * this.box[2];
+    }
+    this.seed = new Float32Array(n).map(() => Math.random() * 100);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const color = new THREE.Color(biome.dust).lerp(new THREE.Color(0xffffff), 0.45);
+    const m = new THREE.PointsMaterial({ map: softTexture(32, 0.2), color, size: 0.045, sizeAttenuation: true, transparent: true, opacity: biome.id === 'selva' ? 0.5 : 0.38, depthWrite: false, fog: false });
+    this.pts = new THREE.Points(g, m);
+    this.pts.frustumCulled = false;
+    scene.add(this.pts);
+  }
+
+  update(dt, cam, wind, t, visible) {
+    this.pts.visible = visible;
+    if (!visible) return;
+    const p = this.pts.geometry.attributes.position.array;
+    const [wx, wz] = wind.at(cam.position.x, cam.position.z, t, 1.5);
+    const [bx, by, bz] = this.box;
+    this.pts.position.set(cam.position.x, cam.position.y - 1.5, cam.position.z);
+    for (let i = 0; i < this.n; i++) {
+      const s = this.seed[i];
+      p[i * 3] += (wx * 0.7 + Math.sin(t * 0.7 + s) * 0.12) * dt;
+      p[i * 3 + 1] += (Math.sin(t * 0.5 + s * 1.7) * 0.1 + 0.02) * dt;
+      p[i * 3 + 2] += (wz * 0.7 + Math.cos(t * 0.6 + s) * 0.12) * dt;
+      if (p[i * 3] > bx / 2) p[i * 3] -= bx; else if (p[i * 3] < -bx / 2) p[i * 3] += bx;
+      if (p[i * 3 + 1] > by) p[i * 3 + 1] -= by; else if (p[i * 3 + 1] < 0) p[i * 3 + 1] += by;
+      if (p[i * 3 + 2] > bz / 2) p[i * 3 + 2] -= bz; else if (p[i * 3 + 2] < -bz / 2) p[i * 3 + 2] += bz;
+    }
+    this.pts.geometry.attributes.position.needsUpdate = true;
+  }
+
+  dispose() {
+    this.scene.remove(this.pts);
+    this.pts.geometry.dispose();
+    this.pts.material.dispose();
+  }
+}

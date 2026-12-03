@@ -99,6 +99,15 @@ function frondGeo() {
   return twoSided(pos, false);
 }
 
+// Copa de árbol: tres bultos pegados, para que no parezca una pelota.
+function clusterGeo() {
+  const parts = [[0, 0, 0, 1], [0.72, -0.18, 0.25, 0.72], [-0.5, -0.12, -0.55, 0.78], [0.05, 0.5, -0.1, 0.6]];
+  const geos = parts.map(([x, y, z, sc], i) => jitter(new THREE.IcosahedronGeometry(1, 0), 0.3, 40 + i).scale(sc, sc * 0.9, sc).translate(x, y, z));
+  const g = mergeGeos(geos);
+  g.computeVertexNormals();
+  return g;
+}
+
 function detailTexture() {
   const s = 256;
   const c = document.createElement('canvas');
@@ -378,14 +387,14 @@ export class World {
   }
 
   _materials() {
-    const lam = (opts, sway = 0) => patchMaterial(new THREE.MeshLambertMaterial(opts), { sway });
+    const lam = (opts, sway = 0, kind = 'solid') => patchMaterial(new THREE.MeshLambertMaterial(opts), { sway, kind });
     return {
       rock: lam({ flatShading: true }),
-      shrub: lam({ flatShading: true }, 2.6),
-      canopy: lam({ flatShading: true }, 2.2),
+      shrub: lam({ flatShading: true }, 2.6, 'shrub'),
+      canopy: lam({ flatShading: true }, 2.2, 'canopy'),
       trunk: lam({ flatShading: true }),
-      frond: lam({}, 3),
-      grass: lam({}, 2.2),
+      frond: lam({}, 3, 'canopy'),
+      grass: lam({}, 2.2, 'grass'),
       wall: lam({ flatShading: true }),
       car: lam({ flatShading: true }),
       flag: lam({ side: THREE.DoubleSide }),
@@ -543,8 +552,8 @@ export class World {
     this.palette = {
       ground: (x, z, h, sl, nv) => {
         const f = this.forest(x, z);
-        const c = mixHex(0x3d5527, 0x4b6a2d, 0.5 + nv);
-        c.lerp(new THREE.Color(0x6b8a3a), (1 - f) * 0.55);
+        const c = mixHex(0x4a6630, 0x5a7c36, 0.5 + nv);
+        c.lerp(new THREE.Color(0x7a9a42), (1 - f) * 0.55);
         const dz = Math.abs(z - this.riverZ(x));
         if (dz < 60) c.lerp(new THREE.Color(0x6a5a3e), smooth(60, 18, dz) * 0.85);
         if (sl > 0.5) c.lerp(new THREE.Color(0x5b5a3c), smooth(0.5, 1, sl) * 0.6);
@@ -571,14 +580,10 @@ export class World {
       t.col = this._addCol({ kind: 'cyl', x, z, r: tr, y0: h - 0.5, y1: h + th, solid: true, mat: 'wood' });
       trunks.push(t);
       const cr = 3.5 + r() * 3;
-      for (let k = 0; k < 2; k++) {
-        const ox = k ? gauss(r) * cr * 0.5 : 0, oz = k ? gauss(r) * cr * 0.5 : 0;
-        const rr = k ? cr * (0.6 + r() * 0.3) : cr;
-        const cy = h + th + (k ? -rr * 0.4 : 0);
-        const c = { x: x + ox, y: cy, z: z + oz, sx: rr, sy: rr * (0.7 + r() * 0.2), sz: rr, ry: r() * 6, color: pick(pal.canopy), shade: 0.85 + r() * 0.3 };
-        c.col = this._addCol({ kind: 'sphere', x: x + ox, y: cy, z: z + oz, r: rr * 0.85, solid: false, op: 0.4, mat: 'leaf' });
-        canopies.push(c);
-      }
+      // una copa en racimo por árbol (la malla ya trae varios bultos)
+      const c = { x, y: h + th, z, sx: cr, sy: cr * (0.72 + r() * 0.22), sz: cr, ry: r() * 6, color: pick(pal.canopy), shade: 0.85 + r() * 0.3 };
+      c.col = this._addCol({ kind: 'sphere', x, y: h + th, z, r: cr * 1.05, solid: false, op: 0.5, mat: 'leaf' });
+      canopies.push(c);
     }
     for (let i = 0; i < 5000 && palmTrunks.length < 1300; i++) {
       const x = (r() * 2 - 1) * (HALF - 20), z = (r() * 2 - 1) * (HALF - 20);
@@ -618,7 +623,7 @@ export class World {
       rocks.push(it);
     }
     this._inst('trunk', new THREE.CylinderGeometry(0.7, 1, 1, 6).translate(0, 0.5, 0), this.mats.trunk, trunks.concat(palmTrunks), true);
-    this._inst('canopy', jitter(new THREE.IcosahedronGeometry(1, 0), 0.25, 13), this.mats.canopy, canopies, true);
+    this._inst('canopy', clusterGeo(), this.mats.canopy, canopies, true);
     this._inst('frond', frondGeo(), this.mats.frond, fronds, true);
     this._inst('shrub', jitter(new THREE.IcosahedronGeometry(1, 0), 0.3, 12), this.mats.shrub, shrubs, true);
     this._inst('rock', jitter(new THREE.IcosahedronGeometry(1, 1), 0.3, 11), this.mats.rock, rocks, true);
@@ -911,7 +916,7 @@ export class World {
       }
     }
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    const mat = patchMaterial(new THREE.MeshLambertMaterial({ vertexColors: true, map: detailTexture() }));
+    const mat = patchMaterial(new THREE.MeshLambertMaterial({ vertexColors: true, map: detailTexture() }), { kind: 'terrain' });
     const m = new THREE.Mesh(g, mat);
     m.receiveShadow = true;
     this.group.add(m);
@@ -968,7 +973,7 @@ export class World {
 
   _water() {
     const g = new THREE.PlaneGeometry(MAP, MAP, 80, 80).rotateX(-Math.PI / 2);
-    const m = new THREE.Mesh(g, patchMaterial(new THREE.MeshLambertMaterial({ color: 0x3d5a4e, transparent: true, opacity: 0.86 })));
+    const m = new THREE.Mesh(g, patchMaterial(new THREE.MeshLambertMaterial({ color: 0x2f4a40, transparent: true, opacity: 0.86 }), { kind: 'water' }));
     m.position.y = this.waterLevel;
     this.group.add(m);
     this.meshes.water = m;
@@ -1026,21 +1031,40 @@ export class World {
       for (let i = 0; i < s.count; i++) {
         const a = r() * Math.PI * 2, d = Math.sqrt(r()) * s.radius;
         const x = s.x + Math.cos(a) * d, z = s.z + Math.sin(a) * d;
+        let low = false;
         if (s.lane != null && d < s.laneLen) {
           let rel = Math.atan2(x - s.x, -(z - s.z)) - s.lane;
           rel = Math.atan2(Math.sin(rel), Math.cos(rel));
-          if (Math.abs(rel) < (s.laneHalf ?? 0.42) && d > 0.6) continue;
+          if (Math.abs(rel) < (s.laneHalf ?? 0.42) && d > 0.6) {
+            if (s.laneHalf == null) continue;
+            low = true; // en el pasillo de tiro queda pasto aplastado, que no tapa
+          }
         }
         if (d < (s.clear ?? 0.7)) continue;
         if (this.terrainH(x, z) < this.waterLevel + 0.2) continue;
         if (this.roofAt(x, z) || this.isStreet?.(x, z)) continue; // en azoteas y calles no crece pasto
         if (r() > this.grassDensity(x, z) + (s.boost ?? 0)) continue;
         const h = this.groundH(x, z);
-        const sc = 0.35 + r() * 0.45;
-        list.push({ x, y: h - 0.03, z, sx: sc * (0.8 + r() * 0.5), sy: sc, sz: sc * (0.8 + r() * 0.5), ry: r() * 6, color: pal[Math.floor(r() * pal.length)], shade: 0.8 + r() * 0.35 });
+        const sc = low ? 0.05 + r() * 0.06 : 0.35 + r() * 0.45;
+        const wd = low ? 0.3 : sc;
+        list.push({ x, y: h - 0.03, z, sx: wd * (0.8 + r() * 0.5), sy: sc, sz: wd * (0.8 + r() * 0.5), ry: r() * 6, color: pal[Math.floor(r() * pal.length)], shade: 0.8 + r() * 0.35 });
       }
     }
-    if (this.meshes.grass) { this.group.remove(this.meshes.grass); this.meshes.grass.dispose(); }
+    // piedritas sueltas alrededor del nido: dan escala al primer plano
+    const base = this.meshes.rock || this.meshes.rubble;
+    if (base && spots.length) {
+      const s0 = spots[0], peb = [], rp = this.palette.rock;
+      for (let i = 0; i < 420; i++) {
+        const a = r() * Math.PI * 2, d = 0.5 + Math.pow(r(), 0.7) * 16;
+        const x = s0.x + Math.cos(a) * d, z = s0.z + Math.sin(a) * d;
+        if (this.roofAt(x, z) && r() < 0.6) continue;
+        const sc = 0.02 + Math.pow(r(), 2.5) * 0.1;
+        peb.push({ x, y: this.groundH(x, z) + sc * 0.2, z, sx: sc * (0.8 + r() * 0.7), sy: sc * (0.5 + r() * 0.4), sz: sc * (0.8 + r() * 0.7), ry: r() * 6, rx: r() - 0.5, color: rp[Math.floor(r() * rp.length)], shade: 0.75 + r() * 0.4 });
+      }
+      if (this.meshes.pebble) { this.group.remove(this.meshes.pebble); this.meshes.pebble.dispose(); delete this.meshes.pebble; }
+      this._inst('pebble', base.geometry, this.mats.rock, peb, false);
+    }
+    if (this.meshes.grass) { this.group.remove(this.meshes.grass); this.meshes.grass.dispose(); delete this.meshes.grass; }
     const m = this._inst('grass', grassGeo(), this.mats.grass, list, false);
     if (m) this.meshes.grass = m;
     return list;

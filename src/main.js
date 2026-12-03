@@ -5,7 +5,7 @@ import { rifleStats, buildRifleModel, normalizeBuild } from './rifle.js';
 import { World } from './world.js';
 import { makeWind, windClock } from './wind.js';
 import { U, skyMaterial, opticMaterial } from './shaders.js';
-import { FX } from './fx.js';
+import { FX, Motes } from './fx.js';
 import { Sound } from './audio.js';
 import { Enemy, pickEnemySpots, hitCapsules } from './enemies.js';
 import { drawReticle, drawBinoReticle } from './reticle.js';
@@ -54,8 +54,9 @@ G.sound = new Sound();
 // ---------- render ----------
 const canvas = $('#view');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, logarithmicDepthBuffer: true, powerPreference: 'high-performance' });
-const PR = Math.min(window.devicePixelRatio || 1, 1.5);
-renderer.setPixelRatio(PR);
+// Calidad gráfica: 'alta' usa antialiasing 4x y más resolución; 'media' es para máquinas lentas.
+let quality = store.get('nido-quality', 'alta');
+let PR = 1;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
 renderer.shadowMap.enabled = true;
@@ -77,18 +78,28 @@ Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, n
 sun.shadow.bias = -0.0005;
 sun.shadow.normalBias = 0.05;
 scene.add(hemi, sun, sun.target);
-const skyMat = skyMaterial(0x5d8fc9, 0xe9d6b3, 0x8a7a62);
+const skyMat = skyMaterial();
 const sky = new THREE.Mesh(new THREE.SphereGeometry(20000, 32, 16), skyMat);
 sky.frustumCulled = false;
 sky.renderOrder = -1000;
 scene.add(sky);
 
-const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType });
-rt.depthTexture = new THREE.DepthTexture(4, 4);
-rt.depthTexture.type = THREE.FloatType;
 const post = opticMaterial();
-post.uniforms.tColor.value = rt.texture;
-post.uniforms.tDepth.value = rt.depthTexture;
+let rt = null;
+function makeRT() {
+  if (rt) { rt.depthTexture.dispose(); rt.dispose(); }
+  const high = quality === 'alta';
+  PR = high ? Math.min(window.devicePixelRatio || 1, 1.5) : 1;
+  renderer.setPixelRatio(PR);
+  rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: high ? 4 : 0 });
+  rt.depthTexture = new THREE.DepthTexture(4, 4);
+  rt.depthTexture.type = THREE.FloatType;
+  post.uniforms.tColor.value = rt.texture;
+  post.uniforms.tDepth.value = rt.depthTexture;
+  post.uniforms.uFx.value = high ? 1 : 0;
+  renderer.shadowMap.enabled = true;
+}
+makeRT();
 post.uniforms.uLogFar.value = Math.log2(camera.far + 1);
 post.uniforms.uMaskR.value = MASK_R;
 const postScene = new THREE.Scene();
@@ -369,17 +380,30 @@ function setupSky() {
   const el = (tod.elev * Math.PI) / 180;
   G.sunDir.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
   sun.color.setHex(tod.tint);
-  sun.intensity = tod.elev < 20 ? 2.3 : 2.9;
-  hemi.intensity = tod.elev < 20 ? 0.95 : 1.15;
+  // con el sol bajo el suelo recibe poca luz directa: sube la luz del cielo para que no quede negro
+  sun.intensity = tod.elev < 20 ? 2.7 : 2.9;
+  hemi.intensity = tod.elev < 20 ? 1.75 : 1.3;
   hemi.groundColor.setHex(G.biome.id === 'selva' ? 0x3d4a2a : G.biome.id === 'urbano' ? 0x5e5c58 : 0x8a7354);
+  const low = tod.elev < 20;
+  const id = G.biome.id;
   const fog = new THREE.Color(G.biome.fog);
-  if (tod.elev < 20) fog.lerp(new THREE.Color(tod.tint), 0.18);
-  scene.fog = new THREE.FogExp2(fog, G.biome.fogDensity * (tod.elev < 20 ? 1.15 : 1));
-  skyMat.uniforms.uTop.value.setHex(G.biome.skyTop);
-  skyMat.uniforms.uHorizon.value.copy(fog);
-  skyMat.uniforms.uGround.value.copy(fog).multiplyScalar(0.8);
-  skyMat.uniforms.uSunDir.value.copy(G.sunDir);
-  skyMat.uniforms.uSunColor.value.setHex(tod.tint);
+  if (low) fog.lerp(new THREE.Color(tod.tint), 0.2);
+  const dens = G.biome.fogDensity * (low ? 1.15 : 1);
+  scene.fog = new THREE.FogExp2(fog, dens); // para el humo y el polvo; el mundo usa su propia bruma
+  hemi.color.setHex(G.biome.skyTop).lerp(new THREE.Color(0xffffff), 0.55);
+  U.uSunDir.value.copy(G.sunDir);
+  U.uSunCol.value.setHex(tod.tint);
+  U.uFogCol.value.copy(fog);
+  U.uSunFog.value.copy(fog).lerp(new THREE.Color(low ? 0xffb066 : 0xfff3dc), low ? 0.7 : 0.35).multiplyScalar(low ? 1.25 : 1.1);
+  U.uFogDensity.value = dens;
+  let minH = Infinity;
+  for (let i = 0; i < G.world.H.length; i += 7) if (G.world.H[i] < minH) minH = G.world.H[i];
+  U.uFogBase.value = minH;
+  U.uFogHeightK.value = { desierto: 0.004, selva: 0.012, urbano: 0.006 }[id];
+  U.uCloudCover.value = { desierto: 0.3, selva: 0.62, urbano: 0.52 }[id] + (tod.id === 'mediodia' ? 0.05 : 0);
+  U.uCloudOff.value.set(r() * 20, r() * 20);
+  U.uBump.value = { desierto: 0.5, selva: 0.4, urbano: 0.16 }[id];
+  skyMat.uniforms.uTop.value.setHex(G.biome.skyTop).multiplyScalar(low ? 0.88 : 1);
 }
 
 async function openNest() {
@@ -409,6 +433,8 @@ function cleanupMission() {
   G.enemies = [];
   if (G.fx) G.fx.dispose();
   G.fx = null;
+  if (G.motes) G.motes.dispose();
+  G.motes = null;
   G.shots = [];
   G.marks = [];
   G.soundMarks = [];
@@ -450,6 +476,7 @@ function placeNest(sel, layout = null) {
   G.shotsSinceKill = 0;
   G.dope = null;
   G.fx = new FX(scene);
+  G.motes = new Motes(scene, G.biome);
   G.player = new Player(x, z, sel.gnd, yaw);
   w.clearLane(x, z, yaw, 20);
   const spots = layout ? [] : pickEnemySpots(G, cfg().enemies);
@@ -584,6 +611,15 @@ function pause(on) {
 }
 $('#p-resume').onclick = () => pause(false);
 $('#p-help').onclick = () => { pause(false); toggleHelp(true); };
+const gfxLabel = () => { $('#p-gfx').textContent = `Gráficos: ${quality === 'alta' ? 'altos' : 'medios'}`; };
+gfxLabel();
+$('#p-gfx').onclick = () => {
+  quality = quality === 'alta' ? 'media' : 'alta';
+  store.set('nido-quality', quality);
+  makeRT();
+  resize();
+  gfxLabel();
+};
 $('#p-mute').onclick = () => { const m = G.sound.toggleMute(); $('#p-mute').textContent = `Sonido: ${m ? 'no' : 'sí'}`; };
 $('#p-nest').onclick = () => { G.paused = false; openNest(); };
 $('#p-menu').onclick = () => { G.paused = false; cleanupMission(); G.tutorialMode = false; UI.show('menu'); };
@@ -975,6 +1011,11 @@ function update(dt) {
   k.gust = Math.max(k.gust * Math.exp(-dt / 4), Math.hypot(wx, wz));
   k.clock = windClock(k.wx, k.wz, P.yaw);
 
+  const cs = 0.0035 + G.wind.base * 0.0006;
+  U.uCloudOff.value.x -= Math.sin(G.wind.toRad) * cs * dt;
+  U.uCloudOff.value.y += Math.cos(G.wind.toRad) * cs * dt;
+  if (G.motes) G.motes.update(dt, camera, G.wind, G.time, P.view === 'eye');
+
   thinkT += dt;
   while (thinkT >= 0.1) {
     thinkT -= 0.1;
@@ -1042,6 +1083,14 @@ function updatePost() {
     const fd = Math.min(P.focus >= 4900 ? 1500 : P.focus, 2000);
     const [wx, wz] = G.wind.at(e[0] + fx * fd, e[2] + fz * fd, G.time, 1.5);
     u.uMirageDrift.value = wx * Math.cos(P.yaw) + wz * Math.sin(P.yaw);
+  }
+  const fw = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  const facing = fw.dot(G.sunDir);
+  u.uSunUv.value.z = 0;
+  if (facing > 0.15) {
+    const sv = new THREE.Vector3().copy(camera.position).addScaledVector(G.sunDir, 1e5).project(camera);
+    const m = Math.max(Math.abs(sv.x), Math.abs(sv.y));
+    if (m < 1.7) u.uSunUv.value.set(sv.x * 0.5 + 0.5, sv.y * 0.5 + 0.5, (1 - smooth(1.0, 1.7, m)) * (optic ? 1.5 : 0.5) * (G.sunDir.y < 0.4 ? 1 : 0.6));
   }
   u.uFlash.value = G.flashT > 0 ? (P.alive ? G.flashT * 1.5 : 0.6) : 0;
   if (P.shake > 0) u.uShake.value.set((Math.random() - 0.5) * P.shake * 0.02, (Math.random() - 0.5) * P.shake * 0.02);

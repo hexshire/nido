@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-// Uniformes compartidos por todos los materiales del mundo.
+// Uniformes compartidos por todos los materiales del mundo y por el cielo.
 export const U = {
   uCurveCenter: { value: new THREE.Vector2(0, 0) },
   uInvTwoR: { value: 0 }, // 1/(2R); 0 = sin curvatura (mapa táctico)
@@ -9,6 +9,17 @@ export const U = {
   uWindTo: { value: 0 },
   uWindP: { value: new THREE.Vector4() },
   uGust: { value: 0.3 },
+  // atmósfera
+  uSunDir: { value: new THREE.Vector3(0, 1, 0) },
+  uSunCol: { value: new THREE.Color(0xffffff) },
+  uFogCol: { value: new THREE.Color(0xcccccc) },
+  uSunFog: { value: new THREE.Color(0xffe0b0) }, // color de la bruma mirando hacia el sol
+  uFogDensity: { value: 0.0002 },
+  uFogBase: { value: 0 },
+  uFogHeightK: { value: 0.003 },
+  uCloudCover: { value: 0.3 },
+  uCloudOff: { value: new THREE.Vector2() },
+  uBump: { value: 0.35 },
 };
 
 // Mismo campo de viento que wind.js (sin el perfil de altura).
@@ -22,8 +33,108 @@ vec2 windAt(vec2 p, float t) {
 }
 `;
 
-// Curva el mundo (la Tierra cae d²/2R desde el nido) y, si se pide, mece la vegetación con el viento.
-export function patchMaterial(mat, { sway = 0 } = {}) {
+// Ruido y nubes: lo comparten el cielo (para dibujarlas) y el suelo (para sus sombras).
+const NOISE_GLSL = /* glsl */ `
+float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hash21(i), b = hash21(i + vec2(1.0, 0.0)), c = hash21(i + vec2(0.0, 1.0)), d = hash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float fbm4(vec2 p) {
+  float s = 0.0, a = 0.5;
+  for (int i = 0; i < 4; i++) { s += a * vnoise(p); p = p * 2.03 + 17.1; a *= 0.5; }
+  return s;
+}
+float cloudD(vec2 xz) {
+  vec2 q = xz * 0.00035 + uCloudOff;
+  float n = fbm4(q) + 0.3 * vnoise(q * 4.3 + 3.7);
+  float th = mix(0.86, 0.5, uCloudCover);
+  return smoothstep(th, th + 0.2, n);
+}
+`;
+
+const ATMOS_UNIFORMS = /* glsl */ `
+uniform vec3 uSunDir; uniform vec3 uSunCol; uniform vec3 uFogCol; uniform vec3 uSunFog;
+uniform float uFogDensity; uniform float uFogBase; uniform float uFogHeightK;
+uniform float uCloudCover; uniform vec2 uCloudOff; uniform float uBump; uniform float uTime;
+`;
+
+const FRAG_PARS = /* glsl */ `
+${ATMOS_UNIFORMS}
+varying vec3 vWPos; varying float vShade;
+${NOISE_GLSL}
+float bumpH(vec2 p) { return vnoise(p * 1.3) * 0.5 + vnoise(p * 4.1) * 0.25 + vnoise(p * 13.0) * 0.1; }
+`;
+
+const FRAG_COLOR = /* glsl */ `
+{
+  diffuseColor.rgb *= vShade;
+  float dCam = length(vWPos - cameraPosition);
+  #ifdef KIND_TERRAIN
+    // manchas grandes, granos medianos y arena fina que solo se ve de cerca
+    float n1 = fbm4(vWPos.xz * 0.045);
+    float n2 = vnoise(vWPos.xz * 1.7);
+    float n3 = vnoise(vWPos.xz * 9.0);
+    float midK = 1.0 - smoothstep(150.0, 800.0, dCam);
+    float nearK = 1.0 - smoothstep(15.0, 80.0, dCam);
+    diffuseColor.rgb *= 0.84 + 0.34 * n1;
+    diffuseColor.rgb *= 1.0 + (n2 - 0.5) * 0.24 * midK + (n3 - 0.5) * 0.2 * nearK;
+  #endif
+  #ifdef KIND_WATER
+    vec3 vdW = normalize(vWPos - cameraPosition);
+    vec2 rp = vWPos.xz * 0.3 + uTime * vec2(0.07, 0.045);
+    float r1 = vnoise(rp), r2 = vnoise(rp * 2.7 - uTime * 0.12);
+    vec3 wn = normalize(vec3((r1 - 0.5) * 0.22 + (r2 - 0.5) * 0.1, 1.0, (r2 - 0.5) * 0.22 + (r1 - 0.5) * 0.1));
+    vec3 rd = reflect(vdW, wn);
+    float fres = pow(1.0 - max(dot(wn, -vdW), 0.0), 4.0);
+    float sdW = max(dot(rd, uSunDir), 0.0);
+    vec3 skyc = mix(uFogCol, uSunFog, pow(sdW, 6.0) * 0.65);
+    float refl = clamp(0.06 + fres * 0.92, 0.0, 1.0);
+    diffuseColor.rgb *= 1.0 - refl;
+    totalEmissiveRadiance += skyc * refl * 0.62 + uSunCol * pow(sdW, 260.0) * 3.0;
+    diffuseColor.a = mix(0.8, 0.98, fres);
+  #endif
+  // sombra de las nubes: se proyecta siguiendo la dirección del sol
+  float cs = cloudD(vWPos.xz + uSunDir.xz / max(uSunDir.y, 0.12) * (1500.0 - vWPos.y));
+  diffuseColor.rgb *= mix(1.0, 0.66, cs);
+}
+`;
+
+const FRAG_BUMP = /* glsl */ `
+#ifdef KIND_TERRAIN
+{
+  float dB = length(vWPos - cameraPosition);
+  float kB = (1.0 - smoothstep(30.0, 240.0, dB)) * uBump;
+  if (kB > 0.005) {
+    vec2 pB = vWPos.xz; float eB = 0.1;
+    float h0 = bumpH(pB), hx = bumpH(pB + vec2(eB, 0.0)), hz = bumpH(pB + vec2(0.0, eB));
+    vec3 off = vec3(-(hx - h0) / eB, 0.0, -(hz - h0) / eB) * kB;
+    normal = normalize(normal + (viewMatrix * vec4(off, 0.0)).xyz);
+  }
+}
+#endif
+`;
+
+// Bruma: más densa abajo y teñida por el sol cuando mirás hacia él.
+const FRAG_FOG = /* glsl */ `
+{
+  vec3 toP = vWPos - cameraPosition;
+  float dF = length(toP);
+  float hk = exp(-max(vWPos.y - uFogBase, 0.0) * uFogHeightK);
+  float fd = dF * uFogDensity * mix(0.55, 1.0, hk);
+  float fogF = 1.0 - exp(-fd * fd);
+  float sunAmt = pow(max(dot(toP / max(dF, 0.001), uSunDir), 0.0), 6.0);
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, mix(uFogCol, uSunFog, sunAmt * 0.65), fogF);
+}
+`;
+
+// Curva el mundo (la Tierra cae d²/2R desde el nido), mece la vegetación y agrega
+// sombreado según el tipo: 'solid', 'terrain', 'canopy', 'shrub', 'grass' o 'water'.
+export function patchMaterial(mat, { sway = 0, kind = 'solid' } = {}) {
+  mat.fog = false; // la bruma la hace este parche
+  mat.defines = { ...(mat.defines || {}), ['KIND_' + kind.toUpperCase()]: '' };
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, U, { uSwayK: { value: sway } });
     shader.vertexShader = shader.vertexShader
@@ -32,6 +143,7 @@ export function patchMaterial(mat, { sway = 0 } = {}) {
         `#include <common>
 uniform vec2 uCurveCenter; uniform float uInvTwoR; uniform float uTime;
 uniform float uWindBase; uniform float uWindTo; uniform vec4 uWindP; uniform float uGust; uniform float uSwayK;
+varying vec3 vWPos; varying float vShade;
 ${WIND_GLSL}`
       )
       .replace(
@@ -48,24 +160,40 @@ if (uSwayK > 0.0) {
   float s = 0.55 + 0.45 * sin(uTime * (1.3 + length(w) * 0.25) + ph);
   wPos.xz += w * hgt * s * 0.022;
 }
+vWPos = wPos.xyz;
+vShade = 1.0;
+#ifdef KIND_CANOPY
+  vShade = mix(0.5, 1.16, smoothstep(-0.9, 0.9, position.y));
+#endif
+#ifdef KIND_SHRUB
+  vShade = mix(0.55, 1.14, smoothstep(-0.6, 0.8, position.y));
+#endif
+#ifdef KIND_GRASS
+  vShade = mix(0.42, 1.2, clamp(position.y, 0.0, 1.0));
+#endif
 vec2 dxz = wPos.xz - uCurveCenter;
 wPos.y -= dot(dxz, dxz) * uInvTwoR;
 mvPosition = viewMatrix * wPos;
 gl_Position = projectionMatrix * mvPosition;`
       );
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${FRAG_PARS}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>\n${FRAG_COLOR}`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${FRAG_BUMP}`)
+      .replace('#include <fog_fragment>', FRAG_FOG);
   };
-  mat.customProgramCacheKey = () => 'nido-curve-' + (sway > 0 ? 's' + sway : '0');
+  mat.customProgramCacheKey = () => `nido2-${kind}-${sway}`;
   return mat;
 }
 
-export function skyMaterial(top, horizon, ground) {
+// Cielo: degradé con bruma hacia el horizonte, disco y halo del sol, y nubes que se mueven con el viento.
+export function skyMaterial() {
   return new THREE.ShaderMaterial({
     uniforms: {
-      uTop: { value: new THREE.Color(top) },
-      uHorizon: { value: new THREE.Color(horizon) },
-      uGround: { value: new THREE.Color(ground) },
-      uSunDir: { value: new THREE.Vector3(0, 1, 0) },
-      uSunColor: { value: new THREE.Color(0xffffff) },
+      uTop: { value: new THREE.Color(0x4f86c4) },
+      uSunDir: U.uSunDir, uSunCol: U.uSunCol, uFogCol: U.uFogCol, uSunFog: U.uSunFog,
+      uFogDensity: U.uFogDensity, uFogBase: U.uFogBase, uFogHeightK: U.uFogHeightK,
+      uCloudCover: U.uCloudCover, uCloudOff: U.uCloudOff, uBump: U.uBump, uTime: U.uTime,
     },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
@@ -75,15 +203,32 @@ export function skyMaterial(top, horizon, ground) {
         gl_Position = p.xyww;
       }`,
     fragmentShader: /* glsl */ `
-      uniform vec3 uTop; uniform vec3 uHorizon; uniform vec3 uGround; uniform vec3 uSunDir; uniform vec3 uSunColor;
+      uniform vec3 uTop;
+      ${ATMOS_UNIFORMS}
       varying vec3 vDir;
+      ${NOISE_GLSL}
       void main() {
         vec3 d = normalize(vDir);
-        float h = d.y;
-        vec3 col = mix(uHorizon, uTop, pow(clamp(h, 0.0, 1.0), 0.55));
-        col = mix(col, uGround, smoothstep(0.0, -0.08, h));
-        float sd = max(dot(d, normalize(uSunDir)), 0.0);
-        col += uSunColor * (pow(sd, 900.0) * 18.0 + pow(sd, 18.0) * 0.35 + pow(sd, 4.0) * 0.08);
+        float sd = max(dot(d, uSunDir), 0.0);
+        vec3 hor = mix(uFogCol, uSunFog, pow(sd, 6.0) * 0.65);
+        float h = max(d.y, 0.0);
+        vec3 col = mix(hor, uTop, pow(h, 0.48));
+        col = mix(col, uTop * 0.7, smoothstep(0.3, 1.0, h) * 0.55);
+        col += uSunCol * (pow(sd, 1500.0) * 40.0 + pow(sd, 80.0) * 0.5 + pow(sd, 9.0) * 0.14);
+        if (d.y > 0.012) {
+          float t = 1500.0 / d.y;
+          vec2 xz = cameraPosition.xz + d.xz * t;
+          float dens = cloudD(xz);
+          if (dens > 0.001) {
+            float toSun = cloudD(xz + uSunDir.xz * 320.0);
+            float lit = 1.0 - toSun * 0.6;
+            vec3 litC = mix(vec3(1.0), uSunCol, 0.55) * 1.12;
+            vec3 shadeC = mix(uFogCol, uTop, 0.4) * 0.66;
+            vec3 cl = mix(shadeC, litC, lit) + uSunCol * pow(sd, 12.0) * 0.45 * (1.0 - dens);
+            float fade = exp(-t * 0.00007);
+            col = mix(col, mix(hor, cl, fade), dens * 0.94);
+          }
+        }
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -95,8 +240,8 @@ export function skyMaterial(top, horizon, ground) {
   });
 }
 
-// Post-proceso de la óptica: espejismo, foco (profundidad de campo por píxel),
-// máscara circular del tubo y viñeteo.
+// Post-proceso: espejismo y foco de la óptica, máscara del tubo con aberración cromática,
+// resplandor del sol, corrección de color, viñeteo y grano.
 export function opticMaterial() {
   return new THREE.ShaderMaterial({
     uniforms: {
@@ -114,6 +259,9 @@ export function opticMaterial() {
       uDim: { value: 1 },
       uFlash: { value: 0 },
       uShake: { value: new THREE.Vector2() },
+      uSunUv: { value: new THREE.Vector3(0.5, 0.5, 0) },
+      uSunCol: U.uSunCol,
+      uFx: { value: 1 },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -123,25 +271,30 @@ export function opticMaterial() {
       uniform float uLogFar; uniform vec2 uRes; uniform float uTime;
       uniform float uFocusInv; uniform float uBlurScale; uniform float uMirage; uniform float uMirageDrift;
       uniform float uScope; uniform float uMaskR; uniform float uDim; uniform float uFlash; uniform vec2 uShake;
+      uniform vec3 uSunUv; uniform vec3 uSunCol; uniform float uFx;
       varying vec2 vUv;
       float linDepth(vec2 uv) {
         float d = texture2D(tDepth, uv).x;
         if (d >= 0.99999) return 1e6;
         return exp2(d * uLogFar) - 1.0;
       }
+      float hash(vec2 p) { p = fract(p * vec2(443.897, 441.423)); p += dot(p, p + 19.19); return fract(p.x * p.y); }
       void main() {
         vec2 uv = vUv + uShake;
+        float aspect = uRes.x / uRes.y;
         float dist = linDepth(uv);
         // Espejismo: ondas que corren con el viento cruzado (o hierven hacia arriba si no hay viento)
         if (uMirage > 0.0) {
           float m = uMirage * smoothstep(60.0, 500.0, dist);
-          vec2 q = vec2(uv.x * uRes.x / uRes.y, uv.y);
+          vec2 q = vec2(uv.x * aspect, uv.y);
           float t = uTime;
           float w1 = sin(q.y * 260.0 + t * 2.3 + sin(q.x * 40.0 - t * uMirageDrift * 3.0) * 2.2);
           float w2 = sin(q.y * 410.0 - t * 3.1 + q.x * 90.0 - t * uMirageDrift * 5.0);
           float boil = sin(q.x * 300.0 + t * 1.7) * sin(q.y * 180.0 - t * 4.0);
           uv += vec2(w1 * 0.7 + w2 * 0.3, boil * 0.5 + w1 * 0.25) * m / uRes;
         }
+        vec2 cc = vUv - 0.5;
+        float rr = length(cc * vec2(aspect, 1.0));
         // Foco: círculo de confusión según la distancia de cada píxel
         float coc = abs(uFocusInv - 1.0 / max(dist, 1.0)) * uBlurScale;
         coc = min(coc, 16.0);
@@ -155,21 +308,41 @@ export function opticMaterial() {
             acc += texture2D(tColor, uv + o).rgb; wsum += 1.0;
           }
           col = acc / wsum;
+        } else if (uScope > 0.5) {
+          // aberración cromática del vidrio, crece hacia el borde del campo
+          float ca = rr * rr * 0.012;
+          col.r = texture2D(tColor, uv + cc * ca).r;
+          col.b = texture2D(tColor, uv - cc * ca).b;
+        }
+        // Resplandor del sol en el lente
+        if (uSunUv.z > 0.001 && uFx > 0.5) {
+          float open = step(0.99999, texture2D(tDepth, clamp(uSunUv.xy, 0.002, 0.998)).x);
+          vec2 dv = (vUv - uSunUv.xy) * vec2(aspect, 1.0);
+          float dd = length(dv);
+          float halo = exp(-dd * 6.0) * 0.5 + exp(-dd * 28.0) * 0.8 + exp(-abs(dv.y) * 110.0) * exp(-abs(dv.x) * 3.2) * 0.3;
+          col += uSunCol * halo * uSunUv.z * mix(0.25, 1.0, open);
         }
         col *= uDim;
         col += vec3(uFlash);
+        // Color: algo más de contraste y saturación, sombras apenas frías
+        if (uFx > 0.5) {
+          float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
+          col = mix(vec3(l), col, 1.14);
+          col = pow(max(col, 0.0) / 0.18, vec3(1.07)) * 0.18;
+          col += (1.0 - smoothstep(0.0, 0.25, l)) * vec3(-0.003, 0.0, 0.006);
+        }
         if (uScope > 0.5) {
-          vec2 c = (vUv - 0.5) * vec2(uRes.x / uRes.y, 1.0);
-          float r = length(c);
-          float edge = smoothstep(uMaskR, uMaskR - 0.012, r);
-          float vig = 1.0 - smoothstep(uMaskR * 0.55, uMaskR, r) * 0.55;
-          // Leve aberración cromática en el borde del campo
+          float edge = smoothstep(uMaskR, uMaskR - 0.012, rr);
+          float vig = 1.0 - smoothstep(uMaskR * 0.5, uMaskR, rr) * 0.6;
           col *= vig;
           col = mix(vec3(0.0), col, edge);
+        } else {
+          col *= 1.0 - 0.3 * pow(rr / 0.95, 2.4);
         }
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
+        if (uFx > 0.5) gl_FragColor.rgb += (hash(vUv * uRes + fract(uTime) * 91.7) - 0.5) * 0.022;
       }`,
     depthTest: false,
     depthWrite: false,
