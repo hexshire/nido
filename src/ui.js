@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { BIOMES, TIMES, DIFFICULTIES, PLATFORMS, BULLETS, STOCKS, BIPODS, MUZZLES, SCOPES, RAILS, KILLFLASH, LRFS, CAMOS, byId } from './data.js';
 import { rifleStats, buildRifleModel, normalizeBuild } from './rifle.js';
+import { studioEnvironment } from './riflemodel.js';
 import * as B from './ballistics.js';
 import { perlin2, fbm } from './noise.js';
 
@@ -116,8 +117,9 @@ export class Armory {
     this.renderer.setPixelRatio(Math.min(2, devicePixelRatio));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.scene = new THREE.Scene();
-    this.scene.add(new THREE.HemisphereLight(0xfff2dd, 0x2a2a28, 1.6));
-    const d = new THREE.DirectionalLight(0xffffff, 2.6);
+    this.scene.environment = studioEnvironment(this.renderer);
+    this.scene.add(new THREE.HemisphereLight(0xfff2dd, 0x2a2a28, 0.35));
+    const d = new THREE.DirectionalLight(0xffffff, 1.5);
     d.position.set(1.5, 2, 1.2);
     this.scene.add(d);
     const d2 = new THREE.DirectionalLight(0xe3a649, 0.8);

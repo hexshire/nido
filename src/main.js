@@ -103,8 +103,8 @@ let rt = null;
 function drawInFront(group) {
   const seen = new Set();
   group.traverse((o) => {
-    const m = o.material;
-    if (!m || seen.has(m)) return;
+    for (const m of Array.isArray(o.material) ? o.material : o.material ? [o.material] : []) {
+    if (seen.has(m)) continue;
     seen.add(m);
     m.onBeforeCompile = (sh) => {
       sh.fragmentShader = sh.fragmentShader.replace('#include <logdepthbuf_fragment>', `#include <logdepthbuf_fragment>
@@ -114,6 +114,7 @@ function drawInFront(group) {
     };
     m.customProgramCacheKey = () => 'fp-front';
     m.needsUpdate = true;
+    }
   });
 }
 function makeRT() {
@@ -606,8 +607,9 @@ function placeNest(sel, layout = null, tries = 0) {
   if (G.fpRifle) { camera.remove(G.fpRifle); disposeGroup(G.fpRifle); }
   G.fpRifle = buildRifleModel(G.stats);
   drawInFront(G.fpRifle);
-  G.fpRifle.position.set(0.2, -0.27 - G.stats.sightH, -0.5);
-  G.fpRifle.rotation.set(0.04, 0.14, 0);
+  // encuadre de primera persona: la mira y el cajón abajo a la derecha, el cañón apuntando al centro
+  G.fpRifle.position.set(0.12, -0.105 - G.stats.sightH, -0.56);
+  G.fpRifle.rotation.set(0.03, 0.16, -0.06);
   camera.add(G.fpRifle);
   G.kestrel = { wx: 0, wz: 0, clock: 12, gust: 0, init: false };
 
@@ -1403,5 +1405,5 @@ G.debug = {
     P.yaw = Math.atan2(c[0] - pe[0], -(c[2] - pe[2]));
     P.pitch = Math.atan2(G.world.toTrueY(c[0], c[1], c[2]) - pe[1], Math.hypot(c[0] - pe[0], c[2] - pe[2]));
   },
-  goArmory, openNest, startTutorial, dropPinsAt,
+  goArmory, openNest, startTutorial, dropPinsAt, armory,
 };
