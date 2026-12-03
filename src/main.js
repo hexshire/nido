@@ -402,7 +402,7 @@ function setupSky() {
   U.uFogHeightK.value = { desierto: 0.004, selva: 0.012, urbano: 0.006 }[id];
   U.uCloudCover.value = { desierto: 0.3, selva: 0.62, urbano: 0.52 }[id] + (tod.id === 'mediodia' ? 0.05 : 0);
   U.uCloudOff.value.set(r() * 20, r() * 20);
-  U.uBump.value = { desierto: 0.5, selva: 0.4, urbano: 0.16 }[id];
+  U.uBump.value = { desierto: 0.3, selva: 0.34, urbano: 0.16 }[id];
   skyMat.uniforms.uTop.value.setHex(G.biome.skyTop).multiplyScalar(low ? 0.88 : 1);
   U.uSkyTop.value.copy(skyMat.uniforms.uTop.value);
   U.uStrata.value = { desierto: 1, selva: 0.55, urbano: 0 }[id];

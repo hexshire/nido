@@ -105,6 +105,15 @@ const FRAG_COLOR = /* glsl */ `
     diffuseColor.rgb *= 0.84 + 0.34 * n1;
     diffuseColor.rgb *= 1.0 + (n2 - 0.5) * 0.24 * midK + (n3 - 0.5) * 0.2 * nearK;
   #endif
+  #ifdef KIND_TRUNK
+    float bk = vnoise(vec2((vWPos.x + vWPos.z) * 11.0, vWPos.y * 1.4)) * 0.7 + vnoise(vec2((vWPos.x - vWPos.z) * 5.0, vWPos.y * 6.0)) * 0.3;
+    diffuseColor.rgb *= 0.6 + 0.66 * bk;
+  #endif
+  #ifdef KIND_ROCK
+    vec2 rk = vWPos.xz * 2.3 + vWPos.y * vec2(1.7, 1.1);
+    diffuseColor.rgb *= 0.68 + 0.6 * fbm4(rk * 0.6);
+    diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.78, 0.84, 0.7), smoothstep(0.55, 0.8, vnoise(rk * 0.21)) * 0.5);
+  #endif
   #ifdef KIND_WATER
     vec3 vdW = normalize(vWPos - cameraPosition);
     vec2 rp = vWPos.xz * 0.3 + uTime * vec2(0.07, 0.045);
@@ -116,7 +125,7 @@ const FRAG_COLOR = /* glsl */ `
     vec3 skyc = mix(uFogCol, uSunFog, pow(sdW, 6.0) * 0.65);
     float refl = clamp(0.06 + fres * 0.92, 0.0, 1.0);
     diffuseColor.rgb *= 1.0 - refl;
-    totalEmissiveRadiance += skyc * refl * 0.62 + uSunCol * pow(sdW, 260.0) * 3.0;
+    totalEmissiveRadiance += skyc * vec3(0.72, 0.84, 0.9) * refl * 0.46 + uSunCol * pow(sdW, 260.0) * 3.0;
     diffuseColor.a = mix(0.8, 0.98, fres);
   #endif
   // sombra de las nubes: se proyecta siguiendo la dirección del sol
@@ -125,7 +134,16 @@ const FRAG_COLOR = /* glsl */ `
   // sombras largas de árboles, edificios y lomas; cerca del nido las hace el mapa de sombras fino
   float farK = smoothstep(48.0, 78.0, distance(vWPos.xz, uCurveCenter));
   float ss = mix(1.0, sunShadow(vWPos), farK);
-  diffuseColor.rgb *= mix(0.5, 1.0, ss);
+  #if defined(KIND_CANOPY) || defined(KIND_SHRUB) || defined(KIND_GRASS)
+    diffuseColor.rgb *= mix(0.74, 1.0, ss) * 1.25; // el follaje se sombrea a sí mismo: sombra más suave
+  #else
+    diffuseColor.rgb *= mix(0.5, 1.0, ss);
+  #endif
+  #if defined(KIND_CANOPY) || defined(KIND_SHRUB) || defined(KIND_GRASS)
+    // las hojas dejan pasar la luz cuando el sol está detrás
+    float back = pow(max(dot(normalize(vWPos - cameraPosition), uSunDir), 0.0), 3.0);
+    totalEmissiveRadiance += diffuseColor.rgb * uSunCol * back * 0.4 * ss * (1.0 - cs * 0.7);
+  #endif
 }
 `;
 
@@ -145,6 +163,17 @@ const FRAG_BUMP = /* glsl */ `
     vec2 pB = vWPos.xz; float eB = 0.1;
     float h0 = bumpH(pB), hx = bumpH(pB + vec2(eB, 0.0)), hz = bumpH(pB + vec2(0.0, eB));
     vec3 off = vec3(-(hx - h0) / eB, 0.0, -(hz - h0) / eB) * kB;
+    normal = normalize(normal + (viewMatrix * vec4(off, 0.0)).xyz);
+  }
+}
+#endif
+#ifdef KIND_ROCK
+{
+  float kR = 1.0 - smoothstep(60.0, 420.0, length(vWPos - cameraPosition));
+  if (kR > 0.01) {
+    vec2 pR = vWPos.xz * 2.3 + vWPos.y * vec2(1.7, 1.1); float eR = 0.08;
+    float h0 = bumpH(pR), hx = bumpH(pR + vec2(eR, 0.0)), hz = bumpH(pR + vec2(0.0, eR));
+    vec3 off = vec3(-(hx - h0) / eR, 0.0, -(hz - h0) / eR) * 0.6 * kR;
     normal = normalize(normal + (viewMatrix * vec4(off, 0.0)).xyz);
   }
 }

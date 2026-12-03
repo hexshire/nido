@@ -44,68 +44,202 @@ function mergeGeos(list) {
   return out;
 }
 
-function grassGeo() {
-  const pos = [];
-  const blades = 7;
-  for (let i = 0; i < blades; i++) {
-    const a = (i / blades) * Math.PI * 2 + i * 0.7;
-    const r = 0.12 + (i % 3) * 0.06;
-    const bx = Math.cos(a) * r * 0.4, bz = Math.sin(a) * r * 0.4;
-    const tx = Math.cos(a) * r * 1.4, tz = Math.sin(a) * r * 1.4;
-    const w = 0.05;
-    const px = -Math.sin(a) * w, pz = Math.cos(a) * w;
-    const h = 0.7 + (i % 4) * 0.12;
-    pos.push(bx - px, 0, bz - pz, bx + px, 0, bz + pz, tx, h, tz);
-  }
-  return twoSided(pos, true);
-}
+// ---------- vegetación y rocas "de verdad" ----------
+const _v = {
+  len: (a) => Math.hypot(a[0], a[1], a[2]),
+  norm: (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; },
+  cross: (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]],
+};
 
-// Duplica cada triángulo con el orden invertido: se ve de los dos lados con luz de frente.
-function twoSided(pos, up) {
-  const out = pos.slice();
-  for (let i = 0; i < pos.length; i += 9) {
-    out.push(pos[i], pos[i + 1], pos[i + 2], pos[i + 6], pos[i + 7], pos[i + 8], pos[i + 3], pos[i + 4], pos[i + 5]);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(out, 3));
-  g.computeVertexNormals();
-  if (up) {
-    const nn = g.attributes.normal;
-    for (let i = 0; i < nn.count; i++) nn.setXYZ(i, 0, 1, 0);
-  } else {
-    // la copia invertida usa la misma normal que la original
-    const nn = g.attributes.normal, half = nn.count / 2;
-    for (let i = 0; i < half; i++) nn.setXYZ(half + i, nn.getX(i), nn.getY(i), nn.getZ(i));
-  }
-  return g;
-}
-
-function frondGeo() {
-  const pos = [];
-  const k = 7;
-  for (let i = 0; i < k; i++) {
-    const a = (i / k) * Math.PI * 2;
-    const ca = Math.cos(a), sa = Math.sin(a);
-    const w = 0.35;
-    const seg = [[0, 0], [0.45, 0.12], [0.8, -0.05], [1.0, -0.35]];
-    for (let j = 0; j < seg.length - 1; j++) {
-      const [r0, y0] = seg[j], [r1, y1] = seg[j + 1];
-      const w0 = w * (1 - j / 3), w1 = w * (1 - (j + 1) / 3) + 0.02;
-      const p0l = [ca * r0 - sa * w0, y0, sa * r0 + ca * w0], p0r = [ca * r0 + sa * w0, y0, sa * r0 - ca * w0];
-      const p1l = [ca * r1 - sa * w1, y1, sa * r1 + ca * w1], p1r = [ca * r1 + sa * w1, y1, sa * r1 - ca * w1];
-      pos.push(...p0l, ...p1l, ...p0r, ...p0r, ...p1l, ...p1r);
+// Arma una geometría con posición, uv y normal, duplicando cada triángulo al revés
+// (misma normal): se ve de los dos lados con la misma luz.
+function cardGeo(pos, uv, nor) {
+  const P = pos.slice(), T = uv.slice(), Nn = nor.slice();
+  for (let i = 0; i < pos.length / 9; i++) {
+    for (const k of [0, 2, 1]) {
+      P.push(pos[i * 9 + k * 3], pos[i * 9 + k * 3 + 1], pos[i * 9 + k * 3 + 2]);
+      T.push(uv[i * 6 + k * 2], uv[i * 6 + k * 2 + 1]);
+      Nn.push(nor[i * 9 + k * 3], nor[i * 9 + k * 3 + 1], nor[i * 9 + k * 3 + 2]);
     }
   }
-  return twoSided(pos, false);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(T, 2));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(Nn, 3));
+  return g;
 }
 
-// Copa de árbol: tres bultos pegados, para que no parezca una pelota.
-function clusterGeo() {
-  const parts = [[0, 0, 0, 1], [0.72, -0.18, 0.25, 0.72], [-0.5, -0.12, -0.55, 0.78], [0.05, 0.5, -0.1, 0.6]];
-  const geos = parts.map(([x, y, z, sc], i) => jitter(new THREE.IcosahedronGeometry(1, 0), 0.3, 40 + i).scale(sc, sc * 0.9, sc).translate(x, y, z));
-  const g = mergeGeos(geos);
-  g.computeVertexNormals();
+function pushQuad(out, c0, c1, c2, c3, nFn) {
+  const corners = [c0, c1, c2, c3], uvs = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  for (const k of [0, 1, 2, 0, 2, 3]) {
+    out.pos.push(...corners[k]);
+    out.uv.push(...uvs[k]);
+    out.nor.push(..._v.norm(nFn(corners[k])));
+  }
+}
+
+// Copa o mata: carteles con hojas repartidos en una esfera, con normales hacia afuera
+// (así la luz la modela como un volumen y no como planos sueltos).
+function cardCluster(n, seed, { spread = 0.62, size = 0.62, up = 0.35 } = {}) {
+  const r = rng(seed);
+  const out = { pos: [], uv: [], nor: [] };
+  for (let i = 0; i < n; i++) {
+    let c;
+    do { c = [r() * 2 - 1, r() * 2 - 1, r() * 2 - 1]; } while (_v.len(c) > 1 || _v.len(c) < 0.05);
+    const cl = _v.len(c), k = (spread * Math.pow(cl, 0.4)) / cl;
+    c = [c[0] * k, c[1] * k, c[2] * k];
+    const o = _v.norm(c);
+    const m = _v.norm([r() * 2 - 1 + o[0] * 0.9, r() * 2 - 1 + o[1] * 0.9, r() * 2 - 1 + o[2] * 0.9]);
+    let ax = _v.cross(m, [0, 1, 0]);
+    if (_v.len(ax) < 0.1) ax = [1, 0, 0];
+    ax = _v.norm(ax);
+    const ay = _v.cross(ax, m);
+    const a = r() * 6.28, ca = Math.cos(a), sa = Math.sin(a);
+    const s = size * (0.75 + r() * 0.5);
+    const U = [(ax[0] * ca + ay[0] * sa) * s, (ax[1] * ca + ay[1] * sa) * s, (ax[2] * ca + ay[2] * sa) * s];
+    const V = [(-ax[0] * sa + ay[0] * ca) * s, (-ax[1] * sa + ay[1] * ca) * s, (-ax[2] * sa + ay[2] * ca) * s];
+    const at = (su, sv) => [c[0] + U[0] * su + V[0] * sv, c[1] + U[1] * su + V[1] * sv, c[2] + U[2] * su + V[2] * sv];
+    pushQuad(out, at(-1, -1), at(1, -1), at(1, 1), at(-1, 1), (q) => [q[0], q[1] + up, q[2]]);
+  }
+  return cardGeo(out.pos, out.uv, out.nor);
+}
+
+// Mata de pasto: tres carteles cruzados con briznas.
+function grassCards() {
+  const out = { pos: [], uv: [], nor: [] };
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI + 0.3, ca = Math.cos(a) * 0.55, sa = Math.sin(a) * 0.55;
+    const lean = 0.12;
+    pushQuad(out, [-ca, 0, -sa], [ca, 0, sa], [ca + sa * lean, 1, sa - ca * lean], [-ca + sa * lean, 1, -sa - ca * lean], () => [0, 1, 0]);
+  }
+  return cardGeo(out.pos, out.uv, out.nor);
+}
+
+// Penacho de palmera: siete hojas arqueadas con su textura.
+function frondCards() {
+  const out = { pos: [], uv: [], nor: [] };
+  const k = 8, w = 0.34;
+  const seg = [[0, 0.02], [0.4, 0.2], [0.75, 0.08], [1.05, -0.32]];
+  for (let i = 0; i < k; i++) {
+    const a = (i / k) * Math.PI * 2 + (i % 2) * 0.2;
+    const ca = Math.cos(a), sa = Math.sin(a);
+    const drop = (i % 3) * 0.08;
+    for (let j = 0; j < 3; j++) {
+      const [r0, y0] = seg[j], [r1, y1] = seg[j + 1];
+      const L = (rr, yy) => [ca * rr - sa * w, yy - drop * rr, sa * rr + ca * w];
+      const R = (rr, yy) => [ca * rr + sa * w, yy - drop * rr, sa * rr - ca * w];
+      const corners = [L(r0, y0), R(r0, y0), R(r1, y1), L(r1, y1)];
+      const uvs = [[0, j / 3], [1, j / 3], [1, (j + 1) / 3], [0, (j + 1) / 3]];
+      for (const q of [0, 1, 2, 0, 2, 3]) {
+        out.pos.push(...corners[q]);
+        out.uv.push(...uvs[q]);
+        out.nor.push(..._v.norm([ca * 0.35, 1, sa * 0.35]));
+      }
+    }
+  }
+  return cardGeo(out.pos, out.uv, out.nor);
+}
+
+// Roca lisa: esfera subdividida, deformada con tres escalas de ruido.
+function rockGeo(detail, seed) {
+  const g = new THREE.IcosahedronGeometry(1, detail);
+  const n = perlin2(seed), p = g.attributes.position, nor = g.attributes.normal;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const k = 1 + 0.34 * n(x * 1.3 + z * 0.7 + 3.1, y * 1.5 - z * 1.1 + 7.7) + 0.13 * n(x * 3.7 + y * 2.1, z * 3.3 - y * 1.9 + 2.0) + 0.05 * n(x * 9.1 + 1.0, y * 8.7 + z * 7.3);
+    p.setXYZ(i, x * k, y * k * 0.86, z * k);
+    const l = Math.hypot(x, y * 1.2, z);
+    nor.setXYZ(i, x / l, (y * 1.2) / l, z / l);
+  }
   return g;
+}
+
+// Texturas de hojas dibujadas en un lienzo. Se guardan como datos crudos para que el
+// color no se pierda donde es transparente (si no, quedan bordes negros a lo lejos).
+const _leafCache = {};
+function leafTexture(kind) {
+  if (_leafCache[kind]) return _leafCache[kind];
+  const S = 256;
+  const c = document.createElement('canvas');
+  c.width = c.height = S;
+  const x = c.getContext('2d');
+  const r = rng({ broad: 5, fine: 6, bush: 7, grass: 8, frond: 9 }[kind]);
+  const tone = (v) => `rgb(${Math.round(v * 0.9)},${Math.round(v)},${Math.round(v * 0.78)})`;
+  if (kind === 'grass') {
+    for (let i = 0; i < 46; i++) {
+      const bx = S * (0.18 + r() * 0.64), h = S * (0.45 + r() * 0.53), bend = (r() - 0.5) * S * 0.5;
+      const w = 3 + r() * 5;
+      x.fillStyle = tone(150 + r() * 105);
+      x.beginPath();
+      x.moveTo(bx - w, S);
+      x.quadraticCurveTo(bx + bend * 0.3, S - h * 0.6, bx + bend, S - h);
+      x.quadraticCurveTo(bx + bend * 0.35 + w, S - h * 0.55, bx + w, S);
+      x.fill();
+    }
+  } else if (kind === 'frond') {
+    x.strokeStyle = tone(170);
+    x.lineWidth = 6;
+    x.beginPath(); x.moveTo(S / 2, S); x.lineTo(S / 2, 4); x.stroke();
+    for (let i = 0; i < 44; i++) {
+      const t = i / 43, y = S - t * (S - 8);
+      const wv = S * 0.47 * Math.pow(Math.sin(Math.PI * Math.min(1, t * 0.93 + 0.07)), 0.55);
+      x.lineWidth = 4.2 - t * 1.6;
+      x.strokeStyle = tone(165 + r() * 90);
+      for (const sgn of [-1, 1]) {
+        x.beginPath();
+        x.moveTo(S / 2, y);
+        x.quadraticCurveTo(S / 2 + sgn * wv * 0.6, y - 4, S / 2 + sgn * wv * (0.85 + r() * 0.15), y + 10 + r() * 8);
+        x.stroke();
+      }
+    }
+  } else {
+    const leafL = kind === 'broad' ? 15 : kind === 'bush' ? 10 : 5.5;
+    const count = kind === 'broad' ? 330 : kind === 'bush' ? 420 : 900;
+    // ramitas
+    x.strokeStyle = 'rgb(120,100,78)';
+    for (let i = 0; i < (kind === 'fine' ? 26 : 14); i++) {
+      const a = r() * 6.28, l = S * (0.2 + r() * 0.26);
+      x.lineWidth = 1 + r() * 1.6;
+      x.beginPath(); x.moveTo(S / 2, S / 2);
+      x.quadraticCurveTo(S / 2 + Math.cos(a + 0.4) * l * 0.5, S / 2 + Math.sin(a + 0.4) * l * 0.5, S / 2 + Math.cos(a) * l, S / 2 + Math.sin(a) * l);
+      x.stroke();
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < count / 2; i++) {
+        const a = r() * 6.28, d = S * 0.46 * Math.pow(r(), 0.62);
+        const px = S / 2 + Math.cos(a) * d, py = S / 2 + Math.sin(a) * d;
+        const v = pass === 0 ? 140 + r() * 55 : 195 + r() * 60;
+        x.fillStyle = tone(v);
+        x.save();
+        x.translate(px, py);
+        x.rotate(r() * 6.28);
+        x.beginPath();
+        x.ellipse(0, 0, leafL * (0.8 + r() * 0.5), leafL * (0.36 + r() * 0.2), 0, 0, 6.283);
+        x.fill();
+        if (kind === 'broad') { x.strokeStyle = tone(Math.min(255, v + 35)); x.lineWidth = 0.8; x.beginPath(); x.moveTo(-leafL, 0); x.lineTo(leafL, 0); x.stroke(); }
+        x.restore();
+      }
+    }
+  }
+  const img = x.getImageData(0, 0, S, S).data;
+  const data = new Uint8Array(S * S * 4);
+  for (let j = 0; j < S; j++) {
+    for (let i = 0; i < S; i++) {
+      const src = ((S - 1 - j) * S + i) * 4, dst = (j * S + i) * 4;
+      const a = img[src + 3];
+      if (a < 10) { data[dst] = 150; data[dst + 1] = 168; data[dst + 2] = 128; data[dst + 3] = 0; }
+      else { data[dst] = img[src]; data[dst + 1] = img[src + 1]; data[dst + 2] = img[src + 2]; data[dst + 3] = a; }
+    }
+  }
+  const t = new THREE.DataTexture(data, S, S, THREE.RGBAFormat);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.generateMipmaps = true;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.magFilter = THREE.LinearFilter;
+  t.anisotropy = 4;
+  t.needsUpdate = true;
+  _leafCache[kind] = t;
+  return t;
 }
 
 function detailTexture() {
@@ -388,13 +522,15 @@ export class World {
 
   _materials() {
     const lam = (opts, sway = 0, kind = 'solid') => patchMaterial(new THREE.MeshLambertMaterial(opts), { sway, kind });
+    // hojas: textura con transparencia; con antialiasing los bordes salen suaves
+    const leaf = (tex, sway, kind) => lam({ map: leafTexture(tex), alphaTest: 0.36, alphaToCoverage: true }, sway, kind);
     return {
-      rock: lam({ flatShading: true }, 0, 'rock'),
-      shrub: lam({ flatShading: true }, 2.6, 'shrub'),
-      canopy: lam({ flatShading: true }, 2.2, 'canopy'),
-      trunk: lam({ flatShading: true }),
-      frond: lam({}, 3, 'canopy'),
-      grass: lam({}, 2.2, 'grass'),
+      rock: lam({}, 0, 'rock'),
+      shrub: leaf('bush', 2.6, 'shrub'),
+      canopy: leaf(this.biome.id === 'desierto' ? 'fine' : 'broad', 2.2, 'canopy'),
+      trunk: lam({}, 0, 'trunk'),
+      frond: leaf('frond', 3, 'canopy'),
+      grass: leaf('grass', 2.2, 'grass'),
       wall: lam({ flatShading: true }),
       car: lam({ flatShading: true }),
       flag: lam({ side: THREE.DoubleSide }),
@@ -494,10 +630,10 @@ export class World {
       if (this.slope(x, z) > 0.12) continue;
       this._ruin(x, z, walls, 0xb08a62);
     }
-    this._inst('rock', jitter(new THREE.IcosahedronGeometry(1, 1), 0.35, 11), this.mats.rock, rocks, true);
-    this._inst('shrub', jitter(new THREE.IcosahedronGeometry(1, 0), 0.3, 12), this.mats.shrub, shrubs, true);
-    this._inst('trunk', new THREE.CylinderGeometry(0.6, 1, 1, 6).translate(0, 0.5, 0), this.mats.trunk, trunks, true);
-    this._inst('canopy', jitter(new THREE.IcosahedronGeometry(1, 1), 0.25, 13), this.mats.canopy, canopies, true);
+    this._inst('rock', rockGeo(2, 11), this.mats.rock, rocks, true);
+    this._inst('shrub', cardCluster(7, 12, { size: 0.7 }), this.mats.shrub, shrubs, true);
+    this._inst('trunk', new THREE.CylinderGeometry(0.6, 1, 1, 9).translate(0, 0.5, 0), this.mats.trunk, trunks, true);
+    this._inst('canopy', cardCluster(18, 13, { size: 0.6, spread: 0.7 }), this.mats.canopy, canopies, true);
     this._inst('wall', new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), this.mats.wall, walls, true);
   }
 
@@ -562,7 +698,7 @@ export class World {
       far: 0x40592b,
       rock: [0x6b6a5e, 0x5a5a50, 0x7a7564, 0x4f5048],
       shrub: [0x2e4a1c, 0x3a5a22, 0x2a3f18, 0x48682a, 0x355225],
-      canopy: [0x2f4a1e, 0x3c5a24, 0x4a6b2a, 0x29401b, 0x557a30, 0x41622a],
+      canopy: [0x3d5f27, 0x4a702c, 0x5a8233, 0x37552a, 0x66913a, 0x507832],
       grass: [0x5c7d2f, 0x4b6b27, 0x6f8f3a],
     };
   }
@@ -622,11 +758,11 @@ export class World {
       it.col = this._addCol({ kind: 'sphere', x, y: h + s * 0.2, z, r: s * 0.85, solid: true, mat: 'rock', low: s < 1.2 });
       rocks.push(it);
     }
-    this._inst('trunk', new THREE.CylinderGeometry(0.7, 1, 1, 6).translate(0, 0.5, 0), this.mats.trunk, trunks.concat(palmTrunks), true);
-    this._inst('canopy', clusterGeo(), this.mats.canopy, canopies, true);
-    this._inst('frond', frondGeo(), this.mats.frond, fronds, true);
-    this._inst('shrub', jitter(new THREE.IcosahedronGeometry(1, 0), 0.3, 12), this.mats.shrub, shrubs, true);
-    this._inst('rock', jitter(new THREE.IcosahedronGeometry(1, 1), 0.3, 11), this.mats.rock, rocks, true);
+    this._inst('trunk', new THREE.CylinderGeometry(0.7, 1, 1, 9).translate(0, 0.5, 0), this.mats.trunk, trunks.concat(palmTrunks), true);
+    this._inst('canopy', cardCluster(18, 13, { size: 0.64 }), this.mats.canopy, canopies, true);
+    this._inst('frond', frondCards(), this.mats.frond, fronds, true);
+    this._inst('shrub', cardCluster(7, 12, { size: 0.7 }), this.mats.shrub, shrubs, true);
+    this._inst('rock', rockGeo(2, 11), this.mats.rock, rocks, true);
   }
 
   // -- ciudad --
@@ -828,13 +964,13 @@ export class World {
       new THREE.BoxGeometry(1.8, 0.75, 4.3).translate(0, 0.55, 0),
       new THREE.BoxGeometry(1.6, 0.6, 2.2).translate(0, 1.2, -0.2),
     ]);
-    this._inst('rubble', jitter(new THREE.IcosahedronGeometry(1, 0), 0.4, 21), this.mats.rock, rubble, true);
+    this._inst('rubble', rockGeo(1, 21), this.mats.rock, rubble, true);
     this._inst('car', carGeo, this.mats.car, cars, true);
     this._inst('tank', new THREE.CylinderGeometry(1, 1, 1, 12).translate(0, 0.5, 0), this.mats.car, tanks, true);
     this._inst('ac', new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), this.mats.car, acs, true);
-    this._inst('trunk', new THREE.CylinderGeometry(0.6, 1, 1, 6).translate(0, 0.5, 0), this.mats.trunk, trunks, true);
-    this._inst('canopy', jitter(new THREE.IcosahedronGeometry(1, 1), 0.25, 13), this.mats.canopy, canopies, true);
-    this._inst('shrub', jitter(new THREE.IcosahedronGeometry(1, 0), 0.3, 12), this.mats.shrub, shrubs, true);
+    this._inst('trunk', new THREE.CylinderGeometry(0.6, 1, 1, 9).translate(0, 0.5, 0), this.mats.trunk, trunks, true);
+    this._inst('canopy', cardCluster(18, 13, { size: 0.64 }), this.mats.canopy, canopies, true);
+    this._inst('shrub', cardCluster(7, 12, { size: 0.7 }), this.mats.shrub, shrubs, true);
   }
 
   _tree(x, z, trunks, canopies, colors, th) {
@@ -1066,7 +1202,7 @@ export class World {
       this._inst('pebble', base.geometry, this.mats.rock, peb, false);
     }
     if (this.meshes.grass) { this.group.remove(this.meshes.grass); this.meshes.grass.dispose(); delete this.meshes.grass; }
-    const m = this._inst('grass', grassGeo(), this.mats.grass, list, false);
+    const m = this._inst('grass', grassCards(), this.mats.grass, list, false);
     if (m) this.meshes.grass = m;
     return list;
   }
@@ -1155,7 +1291,9 @@ export class World {
         idx.push(i);
       }
       if (!idx.length) continue;
-      const near = new THREE.InstancedMesh(mesh.geometry, ghost, idx.length);
+      const src = mesh.material;
+      const gm = src.alphaTest > 0 ? new THREE.MeshBasicMaterial({ map: src.map, alphaTest: src.alphaTest, colorWrite: false, depthWrite: false }) : ghost;
+      const near = new THREE.InstancedMesh(mesh.geometry, gm, idx.length);
       idx.forEach((i, k) => { mesh.getMatrixAt(i, m4); near.setMatrixAt(k, m4); });
       near.instanceMatrix.needsUpdate = true;
       near.castShadow = true;
