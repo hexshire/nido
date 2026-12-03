@@ -89,6 +89,24 @@ scene.add(sky);
 
 const post = opticMaterial();
 let rt = null;
+// El rifle en primera persona se dibuja siempre por delante del mundo: su profundidad se comprime
+// hasta quedar más cerca que el plano cercano, así no se mete dentro de paredes, pretiles ni rocas.
+function drawInFront(group) {
+  const seen = new Set();
+  group.traverse((o) => {
+    const m = o.material;
+    if (!m || seen.has(m)) return;
+    seen.add(m);
+    m.onBeforeCompile = (sh) => {
+      sh.fragmentShader = sh.fragmentShader.replace('#include <logdepthbuf_fragment>', `#include <logdepthbuf_fragment>
+        #if defined( USE_LOGDEPTHBUF ) && defined( USE_LOGDEPTHBUF_EXT )
+          gl_FragDepthEXT = log2( vFragDepth ) * logDepthBufFC * 0.5 * 0.02;
+        #endif`);
+    };
+    m.customProgramCacheKey = () => 'fp-front';
+    m.needsUpdate = true;
+  });
+}
 function makeRT() {
   if (rt) { rt.depthTexture.dispose(); rt.dispose(); }
   const high = quality === 'alta';
@@ -573,6 +591,7 @@ function placeNest(sel, layout = null) {
 
   if (G.fpRifle) { camera.remove(G.fpRifle); disposeGroup(G.fpRifle); }
   G.fpRifle = buildRifleModel(G.stats);
+  drawInFront(G.fpRifle);
   G.fpRifle.position.set(0.2, -0.27 - G.stats.sightH, -0.5);
   G.fpRifle.rotation.set(0.04, 0.14, 0);
   camera.add(G.fpRifle);
