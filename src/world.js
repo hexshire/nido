@@ -389,7 +389,7 @@ export class World {
   _materials() {
     const lam = (opts, sway = 0, kind = 'solid') => patchMaterial(new THREE.MeshLambertMaterial(opts), { sway, kind });
     return {
-      rock: lam({ flatShading: true }),
+      rock: lam({ flatShading: true }, 0, 'rock'),
       shrub: lam({ flatShading: true }, 2.6, 'shrub'),
       canopy: lam({ flatShading: true }, 2.2, 'canopy'),
       trunk: lam({ flatShading: true }),
@@ -817,7 +817,7 @@ export class World {
     g.setAttribute('normal', new THREE.Float32BufferAttribute(bGeo.nor, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(bGeo.uv, 2));
     g.setAttribute('color', new THREE.Float32BufferAttribute(bGeo.col, 3));
-    const bm = patchMaterial(new THREE.MeshLambertMaterial({ map: windowTexture(), vertexColors: true }));
+    const bm = patchMaterial(new THREE.MeshLambertMaterial({ map: windowTexture(), vertexColors: true }), { kind: 'building' });
     const bmesh = new THREE.Mesh(g, bm);
     bmesh.castShadow = true;
     bmesh.receiveShadow = true;
@@ -956,6 +956,7 @@ export class World {
     g.computeVertexNormals();
     const m = new THREE.Mesh(g, patchMaterial(new THREE.MeshLambertMaterial({ vertexColors: true })));
     this.group.add(m);
+    this.meshes.far = m;
     if (this.biome.id === 'urbano') {
       // perfil de ciudad a lo lejos
       const sky = [];

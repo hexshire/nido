@@ -404,6 +404,70 @@ function setupSky() {
   U.uCloudOff.value.set(r() * 20, r() * 20);
   U.uBump.value = { desierto: 0.5, selva: 0.4, urbano: 0.16 }[id];
   skyMat.uniforms.uTop.value.setHex(G.biome.skyTop).multiplyScalar(low ? 0.88 : 1);
+  U.uSkyTop.value.copy(skyMat.uniforms.uTop.value);
+  U.uStrata.value = { desierto: 1, selva: 0.55, urbano: 0 }[id];
+  bakeSunShadow();
+  bakeEnvironment();
+}
+
+// Sombra del sol para todo el mapa: se dibuja una sola vez la profundidad vista desde el sol.
+const SUN_RES = 4096;
+let sunRT = null;
+function bakeSunShadow() {
+  const w = G.world;
+  if (!sunRT) {
+    sunRT = new THREE.WebGLRenderTarget(SUN_RES, SUN_RES);
+    sunRT.depthTexture = new THREE.DepthTexture(SUN_RES, SUN_RES);
+    sunRT.depthTexture.type = THREE.UnsignedIntType;
+  }
+  const el = Math.asin(G.sunDir.y);
+  const R = 1760; // media diagonal del mapa
+  const halfH = R * Math.sin(el) + 230; // visto desde el sol, el mapa queda aplastado
+  const cam = new THREE.OrthographicCamera(-R, R, halfH, -halfH, 50, 7000);
+  const c = new THREE.Vector3(0, 40, 0);
+  cam.position.copy(c).addScaledVector(G.sunDir, 3500);
+  cam.up.set(0, 1, 0);
+  cam.lookAt(c);
+  cam.updateMatrixWorld(true);
+  cam.updateProjectionMatrix();
+  const tmp = new THREE.Scene();
+  tmp.overrideMaterial = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide });
+  const hidden = [w.meshes.water, w.meshes.far, w.meshes.grass, w.meshes.pebble, w.shadowGroup].filter(Boolean);
+  const was = hidden.map((m) => m.visible);
+  hidden.forEach((m) => { m.visible = false; });
+  const parent = w.group.parent;
+  tmp.add(w.group);
+  const prevShadow = renderer.shadowMap.enabled;
+  renderer.shadowMap.enabled = false;
+  renderer.setRenderTarget(sunRT);
+  renderer.clear();
+  renderer.render(tmp, cam);
+  renderer.setRenderTarget(null);
+  renderer.shadowMap.enabled = prevShadow;
+  if (parent) parent.add(w.group);
+  hidden.forEach((m, i) => { m.visible = was[i]; });
+  tmp.overrideMaterial.dispose();
+  // sesgo: en suelo plano, un texel hacia el sol equivale a esta diferencia de profundidad
+  const dv = (2 * halfH) / SUN_RES;
+  const biasM = Math.max(0.9, (3.2 * dv) / Math.tan(el));
+  U.tSunDepth.value = sunRT.depthTexture;
+  U.uSunMat.value.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+  U.uSunBias.value.set(biasM / (cam.far - cam.near), 1 / SUN_RES, 1);
+}
+
+// Reflejos del cielo para el metal del rifle.
+let envTex = null;
+function bakeEnvironment() {
+  const pm = new THREE.PMREMGenerator(renderer);
+  const tmp = new THREE.Scene();
+  const dome = new THREE.Mesh(sky.geometry, skyMat);
+  dome.frustumCulled = false;
+  tmp.add(dome);
+  const rtEnv = pm.fromScene(tmp, 0, 1, 40000);
+  if (envTex) envTex.dispose();
+  envTex = rtEnv.texture;
+  scene.environment = envTex;
+  pm.dispose();
 }
 
 async function openNest() {

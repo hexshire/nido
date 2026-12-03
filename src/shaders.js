@@ -20,6 +20,12 @@ export const U = {
   uCloudCover: { value: 0.3 },
   uCloudOff: { value: new THREE.Vector2() },
   uBump: { value: 0.35 },
+  uStrata: { value: 1 },
+  uSkyTop: { value: new THREE.Color(0x4f86c4) },
+  // sombra del sol horneada una vez para todo el mapa
+  tSunDepth: { value: null },
+  uSunMat: { value: new THREE.Matrix4() },
+  uSunBias: { value: new THREE.Vector3(0.001, 1 / 4096, 0) }, // sesgo, tamaño de texel, activa
 };
 
 // Mismo campo de viento que wind.js (sin el perfil de altura).
@@ -59,6 +65,7 @@ const ATMOS_UNIFORMS = /* glsl */ `
 uniform vec3 uSunDir; uniform vec3 uSunCol; uniform vec3 uFogCol; uniform vec3 uSunFog;
 uniform float uFogDensity; uniform float uFogBase; uniform float uFogHeightK;
 uniform float uCloudCover; uniform vec2 uCloudOff; uniform float uBump; uniform float uTime;
+uniform float uStrata; uniform vec3 uSkyTop;
 `;
 
 const FRAG_PARS = /* glsl */ `
@@ -66,6 +73,22 @@ ${ATMOS_UNIFORMS}
 varying vec3 vWPos; varying float vShade;
 ${NOISE_GLSL}
 float bumpH(vec2 p) { return vnoise(p * 1.3) * 0.5 + vnoise(p * 4.1) * 0.25 + vnoise(p * 13.0) * 0.1; }
+uniform sampler2D tSunDepth; uniform mat4 uSunMat; uniform vec3 uSunBias; uniform vec2 uCurveCenter;
+// Sombra del sol: mapa de profundidad visto desde el sol, con 5 muestras para suavizar el borde.
+float sunShadow(vec3 wp) {
+  if (uSunBias.z < 0.5) return 1.0;
+  vec4 sc = uSunMat * vec4(wp, 1.0);
+  vec3 sp = sc.xyz * 0.5 + 0.5;
+  if (sp.x < 0.002 || sp.x > 0.998 || sp.y < 0.002 || sp.y > 0.998 || sp.z > 1.0) return 1.0;
+  float z = sp.z - uSunBias.x;
+  float t = uSunBias.y;
+  float sh = step(z, texture2D(tSunDepth, sp.xy).r);
+  sh += step(z, texture2D(tSunDepth, sp.xy + vec2(t, t * 0.6)).r);
+  sh += step(z, texture2D(tSunDepth, sp.xy + vec2(-t, -t * 0.6)).r);
+  sh += step(z, texture2D(tSunDepth, sp.xy + vec2(-t * 0.6, t)).r);
+  sh += step(z, texture2D(tSunDepth, sp.xy + vec2(t * 0.6, -t)).r);
+  return sh * 0.2;
+}
 `;
 
 const FRAG_COLOR = /* glsl */ `
@@ -99,6 +122,10 @@ const FRAG_COLOR = /* glsl */ `
   // sombra de las nubes: se proyecta siguiendo la dirección del sol
   float cs = cloudD(vWPos.xz + uSunDir.xz / max(uSunDir.y, 0.12) * (1500.0 - vWPos.y));
   diffuseColor.rgb *= mix(1.0, 0.66, cs);
+  // sombras largas de árboles, edificios y lomas; cerca del nido las hace el mapa de sombras fino
+  float farK = smoothstep(48.0, 78.0, distance(vWPos.xz, uCurveCenter));
+  float ss = mix(1.0, sunShadow(vWPos), farK);
+  diffuseColor.rgb *= mix(0.5, 1.0, ss);
 }
 `;
 
@@ -107,12 +134,42 @@ const FRAG_BUMP = /* glsl */ `
 {
   float dB = length(vWPos - cameraPosition);
   float kB = (1.0 - smoothstep(30.0, 240.0, dB)) * uBump;
+  // vetas de roca en las pendientes (la normal todavía es la del terreno, sin el relieve fino)
+  vec3 wN0 = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
+  float steep = smoothstep(0.16, 0.42, 1.0 - wN0.y) * uStrata;
+  if (steep > 0.01) {
+    float band = vnoise(vec2(vWPos.y * 1.3, 7.3)) * 0.6 + vnoise(vec2(vWPos.y * 4.7 + vnoise(vWPos.xz * 0.2) * 2.0, 1.7)) * 0.4;
+    diffuseColor.rgb *= mix(1.0, 0.62 + 0.62 * band, steep);
+  }
   if (kB > 0.005) {
     vec2 pB = vWPos.xz; float eB = 0.1;
     float h0 = bumpH(pB), hx = bumpH(pB + vec2(eB, 0.0)), hz = bumpH(pB + vec2(0.0, eB));
     vec3 off = vec3(-(hx - h0) / eB, 0.0, -(hz - h0) / eB) * kB;
     normal = normalize(normal + (viewMatrix * vec4(off, 0.0)).xyz);
   }
+}
+#endif
+#ifdef KIND_BUILDING
+{
+  vec3 wN = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
+  float wall = step(abs(wN.y), 0.5);
+  float along = dot(vWPos.xz, vec2(wN.z, -wN.x));
+  // vidrios: los píxeles oscuros de las ventanas reflejan el cielo y destellan con el sol
+  float lum = dot(diffuseColor.rgb, vec3(0.3333));
+  float glass = (1.0 - smoothstep(0.012, 0.05, lum)) * wall;
+  if (glass > 0.01) {
+    vec3 vdB = normalize(vWPos - cameraPosition);
+    vec3 rdB = reflect(vdB, wN);
+    float fr = 0.22 + 0.78 * pow(1.0 - max(dot(-vdB, wN), 0.0), 3.0);
+    float sdB = max(dot(rdB, uSunDir), 0.0);
+    vec3 skyc = mix(mix(uFogCol, uSunFog, pow(sdB, 6.0) * 0.65), uSkyTop, clamp(rdB.y * 1.6, 0.0, 1.0));
+    float whole = smoothstep(0.3, 0.5, vnoise(vec2(along * 0.25, vWPos.y * 0.3) + 11.0)); // tramos con vidrios rotos
+    totalEmissiveRadiance += (skyc * fr * 0.6 + uSunCol * pow(sdB, 90.0) * 4.0) * glass * whole;
+  }
+  // mugre: chorreado en las paredes y manchas en los techos
+  float streak = vnoise(vec2(along * 0.9, vWPos.y * 0.11)) * 0.65 + vnoise(vec2(along * 0.15, vWPos.y * 0.6)) * 0.35;
+  diffuseColor.rgb *= mix(1.0, 0.74 + 0.4 * streak, wall);
+  diffuseColor.rgb *= mix(1.0, 0.78 + 0.34 * vnoise(vWPos.xz * 0.33), step(0.5, wN.y));
 }
 #endif
 `;
@@ -171,6 +228,9 @@ vShade = 1.0;
 #ifdef KIND_GRASS
   vShade = mix(0.42, 1.2, clamp(position.y, 0.0, 1.0));
 #endif
+#ifdef KIND_ROCK
+  vShade = mix(0.6, 1.08, smoothstep(-0.8, 0.5, position.y));
+#endif
 vec2 dxz = wPos.xz - uCurveCenter;
 wPos.y -= dot(dxz, dxz) * uInvTwoR;
 mvPosition = viewMatrix * wPos;
@@ -194,6 +254,7 @@ export function skyMaterial() {
       uSunDir: U.uSunDir, uSunCol: U.uSunCol, uFogCol: U.uFogCol, uSunFog: U.uSunFog,
       uFogDensity: U.uFogDensity, uFogBase: U.uFogBase, uFogHeightK: U.uFogHeightK,
       uCloudCover: U.uCloudCover, uCloudOff: U.uCloudOff, uBump: U.uBump, uTime: U.uTime,
+      uStrata: U.uStrata, uSkyTop: U.uSkyTop,
     },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
@@ -228,6 +289,14 @@ export function skyMaterial() {
             float fade = exp(-t * 0.00007);
             col = mix(col, mix(hor, cl, fade), dens * 0.94);
           }
+        }
+        if (d.y > 0.03) {
+          // cirros: capa alta, fina y estirada
+          float t2 = 7000.0 / d.y;
+          vec2 q2 = (cameraPosition.xz + d.xz * t2) * vec2(0.00006, 0.00019) + uCloudOff * 0.35 + 40.0;
+          float ci = fbm4(q2) * 0.75 + vnoise(q2 * 5.0) * 0.25;
+          float cirr = smoothstep(0.5, 0.78, ci) * exp(-t2 * 0.000025) * 0.42;
+          col = mix(col, mix(vec3(1.0), uSunCol, 0.6) * 1.05, cirr);
         }
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
