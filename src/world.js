@@ -408,8 +408,8 @@ export class World {
     this.group = new THREE.Group();
     this.meshes = {};
     this.flags = [];
-    this.playerZone = { x0: -900, x1: 900, z0: 330, z1: 1030 };
-    this.enemyZone = { x0: -900, x1: 900, z0: -1030, z1: -330 };
+    // Una sola área de juego: los nidos (el tuyo y los enemigos) pueden caer en cualquier parte.
+    this.area = { x0: -1030, x1: 1030, z0: -1030, z1: 1030 };
     this.mapDots = [];
     this._stamp = 1;
     this._casters = new Set();
@@ -1169,6 +1169,7 @@ export class World {
         const a = r() * Math.PI * 2, d = Math.sqrt(r()) * s.radius;
         const x = s.x + Math.cos(a) * d, z = s.z + Math.sin(a) * d;
         let low = false;
+        const short = s.shortR != null && d < s.shortR; // pasto corto: no tapa a alguien acostado
         if (s.lane != null && d < s.laneLen) {
           let rel = Math.atan2(x - s.x, -(z - s.z)) - s.lane;
           rel = Math.atan2(Math.sin(rel), Math.cos(rel));
@@ -1182,8 +1183,8 @@ export class World {
         if (this.roofAt(x, z) || this.isStreet?.(x, z)) continue; // en azoteas y calles no crece pasto
         if (r() > this.grassDensity(x, z) + (s.boost ?? 0)) continue;
         const h = this.groundH(x, z);
-        const sc = low ? 0.05 + r() * 0.06 : 0.35 + r() * 0.45;
-        const wd = low ? 0.3 : sc;
+        const sc = low ? 0.05 + r() * 0.06 : short ? 0.09 + r() * 0.15 : 0.35 + r() * 0.45;
+        const wd = low ? 0.3 : short ? 0.3 + r() * 0.2 : sc;
         list.push({ x, y: h - 0.03, z, sx: wd * (0.8 + r() * 0.5), sy: sc, sz: wd * (0.8 + r() * 0.5), ry: r() * 6, color: pal[Math.floor(r() * pal.length)], shade: 0.8 + r() * 0.35 });
       }
     }
@@ -1227,14 +1228,23 @@ export class World {
     return true;
   }
 
-  // En una azotea el tirador se acuesta contra el pretil que mira al enemigo.
-  snapNest(x, z, toward = [0, -680]) {
+  // En una azotea el tirador se acuesta contra un pretil: el más cercano, o el que mira hacia "toward".
+  snapNest(x, z, toward = null) {
     const b = this.roofAt(x, z);
     if (!b) return { x, z, snapped: false };
     const cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
+    const m = 0.75, e = 1.2;
+    if (!toward) {
+      const near = [
+        { d: z - b.z0, x: clamp(x, b.x0 + e, b.x1 - e), z: b.z0 + m },
+        { d: b.z1 - z, x: clamp(x, b.x0 + e, b.x1 - e), z: b.z1 - m },
+        { d: b.x1 - x, x: b.x1 - m, z: clamp(z, b.z0 + e, b.z1 - e) },
+        { d: x - b.x0, x: b.x0 + m, z: clamp(z, b.z0 + e, b.z1 - e) },
+      ].sort((p, q) => p.d - q.d)[0];
+      return { x: near.x, z: near.z, snapped: true };
+    }
     const dl = Math.hypot(toward[0] - cx, toward[1] - cz) || 1;
     const d = [(toward[0] - cx) / dl, (toward[1] - cz) / dl];
-    const m = 0.75, e = 1.2;
     const edges = [
       { n: [0, -1], x: clamp(x, b.x0 + e, b.x1 - e), z: b.z0 + m },
       { n: [0, 1], x: clamp(x, b.x0 + e, b.x1 - e), z: b.z1 - m },
@@ -1245,32 +1255,78 @@ export class World {
     return { x: edges[0].x, z: edges[0].z, snapped: true };
   }
 
-  // Puntos de la zona enemiga donde podría haber un tirador (en la ciudad, al borde de las azoteas).
-  viewTargets() {
-    if (this._targets) return this._targets;
-    const zn = this.enemyZone, out = [];
+  // Puntos alrededor de (x, z), entre rMin y rMax, donde podría haber un tirador
+  // (en la ciudad, al borde de las azoteas altas que miran hacia acá).
+  viewTargetsAround(x, z, rMin, rMax, rings = 4, spokes = 16) {
+    const A = this.area, out = [];
     if (this.buildings.length) {
-      // en la ciudad los tiradores se ponen al borde de las azoteas altas que miran al sur
-      const inZone = (b) => { const cz = (b.z0 + b.z1) / 2; return cz > zn.z0 && cz < zn.z1 && b.y1 - b.y0 > 9; };
-      const tall = this.buildings.filter(inZone);
-      const stepN = Math.max(1, Math.floor(tall.length / 78));
-      for (let i = 0; i < tall.length && out.length < 78; i += stepN) {
-        const b = tall[i];
-        const sn = this.snapNest((b.x0 + b.x1) / 2, (b.z0 + b.z1) / 2, [(b.x0 + b.x1) / 2, 700]);
+      const tall = this.buildings.filter((b) => {
+        if (b.y1 - b.y0 <= 9) return false;
+        const d = Math.hypot((b.x0 + b.x1) / 2 - x, (b.z0 + b.z1) / 2 - z);
+        return d >= rMin && d <= rMax;
+      });
+      const want = rings * spokes;
+      const stepN = Math.max(1, tall.length / want);
+      for (let f = 0; f < tall.length && out.length < want; f += stepN) {
+        const b = tall[Math.floor(f)];
+        const sn = this.snapNest((b.x0 + b.x1) / 2, (b.z0 + b.z1) / 2, [x, z]);
         out.push([sn.x, this.groundH(sn.x, sn.z) + 0.45, sn.z]);
       }
-      this._targets = out;
       return out;
     }
-    for (let j = 0; j < 6; j++) {
-      for (let i = 0; i < 13; i++) {
-        let x = lerp(zn.x0 + 40, zn.x1 - 40, i / 12), z = lerp(zn.z0 + 40, zn.z1 - 40, j / 5);
-        if (this.roofAt(x, z)) ({ x, z } = this.snapNest(x, z, [x, 700]));
-        out.push([x, this.groundH(x, z) + 0.45, z]);
+    for (let j = 0; j < rings; j++) {
+      const rad = rings > 1 ? lerp(rMin, rMax, j / (rings - 1)) : (rMin + rMax) / 2;
+      for (let i = 0; i < spokes; i++) {
+        const a = ((i + (j % 2) * 0.5) / spokes) * Math.PI * 2;
+        const px = x + Math.sin(a) * rad, pz = z - Math.cos(a) * rad;
+        if (px < A.x0 || px > A.x1 || pz < A.z0 || pz > A.z1) continue;
+        if (this.terrainH(px, pz) < this.waterLevel + 0.4) continue;
+        out.push([px, this.groundH(px, pz) + 0.45, pz]);
       }
     }
-    this._targets = out;
     return out;
+  }
+
+  // Alrededor del nido el tirador deja todo bajo: matas podadas y piedras chicas, para ver hacia los 360°.
+  // Lo podado sigue contando (menos) como cobertura.
+  trimAround(x, z, rad = 20, maxTop = 0.2) {
+    const hide = new THREE.Matrix4().makeScale(0, 0, 0);
+    const m4 = new THREE.Matrix4(), p = new THREE.Vector3(), q = new THREE.Quaternion(), sc = new THREE.Vector3();
+    const touched = new Set(), seen = new Set();
+    const n = Math.ceil(rad / GS);
+    for (let gz = -n; gz <= n; gz++) for (let gx = -n; gx <= n; gx++) {
+      const cell = this._cell(x + gx * GS, z + gz * GS);
+      if (!cell) continue;
+      for (const c of cell) {
+        if (seen.has(c)) continue;
+        seen.add(c);
+        if (c.dead || c.building || c.kind !== 'sphere' || !c.low || c.mat === 'metal') continue;
+        const d = Math.hypot(c.x - x, c.z - z);
+        if (d < 1.3 + c.r) {
+          c.dead = true;
+          if (c.mesh) { c.mesh.setMatrixAt(c.idx, hide); touched.add(c.mesh); }
+          continue;
+        }
+        if (d > rad) continue;
+        const g = this.groundH(c.x, c.z);
+        const top = c.y + c.r - g;
+        if (top <= maxTop) continue;
+        const f = maxTop / top, wide = Math.max(f, c.solid ? 0.45 : 0.6);
+        c.trim = { y: c.y, r: c.r };
+        c.y = g + (c.y - g) * f;
+        c.r *= f;
+        if (c.mesh) {
+          c.mesh.getMatrixAt(c.idx, m4);
+          m4.decompose(p, q, sc);
+          p.y = g + (p.y - g) * f;
+          sc.set(sc.x * wide, sc.y * f, sc.z * wide);
+          m4.compose(p, q, sc);
+          c.mesh.setMatrixAt(c.idx, m4);
+          touched.add(c.mesh);
+        }
+      }
+    }
+    for (const m of touched) m.instanceMatrix.needsUpdate = true;
   }
 
   // Copias invisibles de lo cercano que solo dibujan en el mapa de sombras.
@@ -1341,10 +1397,11 @@ export class World {
         const d = Math.hypot(cx - x, cz - z);
         if (d > rad + 1.5) continue;
         const groundY = this.groundH(x, z);
-        const top = c.kind === 'sphere' ? c.y + c.r : c.kind === 'cyl' ? c.y1 : c.y1;
-        const bottom = c.kind === 'sphere' ? c.y - c.r : c.kind === 'cyl' ? c.y0 : c.y0;
+        const o = c.trim || c; // lo podado cuenta con su tamaño original, pero menos
+        const top = c.kind === 'sphere' ? o.y + o.r : c.y1;
+        const bottom = c.kind === 'sphere' ? o.y - o.r : c.y0;
         if (bottom > groundY + 2.5 || top < groundY + 0.15) continue; // copas altas no tapan a alguien acostado
-        const w = (c.solid ? 0.55 : c.op ?? 0.4) * (1 - Math.min(1, Math.max(0, d - 0.5) / rad));
+        const w = (c.solid ? 0.55 : c.op ?? 0.4) * (1 - Math.min(1, Math.max(0, d - 0.5) / rad)) * (c.trim ? 0.6 : 1);
         s += w;
       }
     }

@@ -48,6 +48,15 @@ const G = {
   rand: Math.random,
   tutorialMode: false,
   extraTargets: [],
+  // Distancias a las que puede haber tiradores: siempre al alcance de tu rifle (bala todavía supersónica).
+  rangeBand() {
+    const key = JSON.stringify(this.build) + this.atm.tempC + this.biome.id;
+    if (this._band?.key !== key) {
+      const st = rifleStats(this.build, this.atm);
+      this._band = { key, v: [350, clamp(Math.floor((st.supersonic * 0.95) / 50) * 50, 600, 1300)] };
+    }
+    return this._band.v;
+  },
   saveSettings() { store.set('nido-settings', this.settings); },
   saveBuild() { store.set('nido-build', this.build); },
 };
@@ -154,7 +163,7 @@ const fovFor = (trueDeg) => {
 // ---------- jugador ----------
 class Player {
   constructor(x, z, ground, yaw) {
-    this.nx = x; this.nz = z; this.nGround = ground; this.nestYaw = yaw;
+    this.nx = x; this.nz = z; this.nGround = ground; this.nestYaw = yaw; this.homeYaw = yaw; this.turnAccum = 0;
     this.ox = 0; this.oz = 0;
     this.yaw = yaw; this.pitch = -0.005;
     this.stance = 'prone';
@@ -508,6 +517,11 @@ async function openNest() {
     G.nestMap = new NestMap(cv, G);
     G.nestMap.onSelect = (sel) => UI.nestInfo(G, sel, placeNest);
   }
+  if (G.nestMap.heatBand !== G.rangeBand().join('-')) {
+    // cambió el alcance del rifle: se recalcula el mapa y el punto elegido
+    G.nestMap.computeHeat();
+    if (G.nestMap.sel) G.nestMap.sel = G.nestMap.evaluate(G.nestMap.sel.x, G.nestMap.sel.z);
+  }
   UI.nestInfo(G, G.nestMap.sel, placeNest);
   requestAnimationFrame(() => G.nestMap.draw());
 }
@@ -541,7 +555,8 @@ function placeNest(sel, layout = null) {
   G.nestSel = sel;
   const w = G.world;
   const x = sel.x, z = sel.z;
-  const yaw = Math.atan2(0 - x, -(-680 - z));
+  // arrancás mirando hacia el centro del mapa (en el tutorial, hacia las placas); después girás libre los 360°
+  const yaw = layout ? layout.yaw : Math.hypot(x, z) > 60 ? Math.atan2(-x, z) : 0;
   w.setCurve(x, z, true);
   U.uCurveCenter.value.set(x, z);
   U.uInvTwoR.value = 1 / (2 * B.R_EARTH);
@@ -566,18 +581,18 @@ function placeNest(sel, layout = null) {
   G.fx = new FX(scene);
   G.motes = new Motes(scene, G.biome);
   G.player = new Player(x, z, sel.gnd, yaw);
-  w.clearLane(x, z, yaw, 20);
+  w.trimAround(x, z, 20);
   const spots = layout ? [] : pickEnemySpots(G, cfg().enemies);
   if (!spots.length && !layout) {
     w.setCurve(0, 0, false);
     U.uInvTwoR.value = 0;
     UI.show('nest');
-    UI.nestInfo(G, { ok: false, reason: 'Ningún tirador enemigo encuentra posición con vista a este nido. Elegí un punto con más vista hacia el norte.' }, placeNest);
+    UI.nestInfo(G, { ok: false, reason: 'Ningún tirador enemigo encuentra posición con vista a este nido. Elegí un punto con más vista alrededor (más verde en el mapa).' }, placeNest);
     return;
   }
   for (const s of spots) w.clearLane(s.x, s.z, s.yaw, 6);
   w.addGrass([
-    { x, z, radius: 32, count: 3200, lane: yaw, laneLen: 50, laneHalf: 0.85, clear: 0.9, boost: 0.25 },
+    { x, z, radius: 34, count: 3400, shortR: 60, clear: 0.9, boost: 0.25 },
     ...spots.map((s) => ({ x: s.x, z: s.z, radius: 9, count: 420, lane: s.yaw, laneLen: 5, clear: 0.6, boost: 0.5 })),
   ]);
   G.enemies = spots.map((s, i) => new Enemy(G, s, i));
@@ -608,7 +623,8 @@ function placeNest(sel, layout = null) {
     G.tutorial = new Tutorial(G, layout, { finish: finishTutorial, windOn: tutorialWind, markFlags: tutorialFlags });
     return;
   }
-  UI.log(`Nido instalado. ${spots.length} ${spots.length === 1 ? 'tirador enemigo' : 'tiradores enemigos'} en la zona norte. H: controles.`);
+  const band = G.rangeBand();
+  UI.log(`Nido instalado. ${spots.length} ${spots.length === 1 ? 'tirador enemigo' : 'tiradores enemigos'} alrededor tuyo, entre ${UI.fmtInt(band[0])} y ${UI.fmtInt(band[1])} m. Pueden estar en cualquier dirección. H: controles.`);
   UI.log('Buscá primero y marcá cada blanco con T. Después pasás de uno a otro con las teclas 1 a 9, sin volver a buscar.');
   if (spots.length < G.settings.enemies) UI.log('Hay menos tiradores de los pedidos: no todos encontraron vista a tu nido.');
   if (G.player.skylineRisk) UI.log('Ojo: desde algún punto enemigo quedás recortado contra el cielo.', 'warn');
@@ -652,7 +668,7 @@ async function startTutorial() {
 function tutorialWind() {
   const w = G.wind;
   w.base = 4.5;
-  w.toRad = G.player.nestYaw + Math.PI / 2; // viene de las 9: empuja la bala a la derecha
+  w.toRad = G.player.homeYaw + Math.PI / 2; // viene de las 9: empuja la bala a la derecha
   w.gust = 0.08;
   w.varK = 0.35;
   w.applyUniforms();
@@ -663,7 +679,7 @@ function tutorialFlags() {
   const P = G.player, pe = P.eyeTrue();
   const list = [];
   for (const f of G.world.flags) {
-    let rel = Math.atan2(f.x - pe[0], -(f.z - pe[2])) - P.nestYaw;
+    let rel = Math.atan2(f.x - pe[0], -(f.z - pe[2])) - P.homeYaw;
     rel = Math.atan2(Math.sin(rel), Math.cos(rel));
     const d = Math.hypot(f.x - pe[0], f.z - pe[2]);
     if (Math.abs(rel) > 0.7 || d > 1300) continue;
@@ -1124,10 +1140,18 @@ addEventListener('mousemove', (e) => {
   const k = 0.0021 * (camera.fov / 55) * G.sens;
   P.yaw += e.movementX * k;
   P.pitch -= e.movementY * k;
+  // Girás libre los 360°. Pasados unos 43° el cuerpo acompaña el giro, y eso cuenta como moverse un poco.
   let rel = P.yaw - P.nestYaw;
   rel = Math.atan2(Math.sin(rel), Math.cos(rel));
-  if (rel > 0.75) P.yaw = P.nestYaw + 0.75;
-  if (rel < -0.75) P.yaw = P.nestYaw - 0.75;
+  if (Math.abs(rel) > 0.75) {
+    const turn = rel - Math.sign(rel) * 0.75;
+    P.nestYaw += turn;
+    P.turnAccum += Math.abs(turn);
+    if (P.turnAccum > 0.35) {
+      P.turnAccum = 0;
+      P.movedAt = G.time;
+    }
+  }
   P.pitch = clamp(P.pitch, -0.38, 0.3);
 });
 canvas.addEventListener('wheel', (e) => {

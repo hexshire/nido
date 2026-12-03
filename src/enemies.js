@@ -52,13 +52,19 @@ const ENEMY_LOADS = [
 
 const BIOME_CAMO = { desierto: 'arido', selva: 'selva', urbano: 'urbano' };
 
+// Nidos enemigos: al azar alrededor del jugador, en cualquier dirección, siempre a distancia de tiro.
 export function pickEnemySpots(g, count) {
-  const w = g.world, r = g.rand, zone = w.enemyZone;
+  const w = g.world, r = g.rand, A = w.area;
   const P = g.player.eyeTrue();
+  const [rMin, rMax] = g.rangeBand();
   const cands = [];
   const urban = g.biome.id === 'urbano';
-  const tall = urban ? w.buildings.filter((b) => (b.z0 + b.z1) / 2 > zone.z0 && (b.z0 + b.z1) / 2 < zone.z1 && b.y1 - b.y0 > 9) : [];
-  for (let i = 0; i < 900; i++) {
+  const tall = urban ? w.buildings.filter((b) => {
+    if (b.y1 - b.y0 <= 9) return false;
+    const d = Math.hypot((b.x0 + b.x1) / 2 - P[0], (b.z0 + b.z1) / 2 - P[2]);
+    return d > rMin && d < rMax;
+  }) : [];
+  for (let i = 0; i < 1500; i++) {
     let x, z;
     if (urban && tall.length && r() < 0.75) {
       const b = tall[Math.floor(r() * tall.length)];
@@ -73,30 +79,41 @@ export function pickEnemySpots(g, count) {
       edges.sort((e1, e2) => dot(e2.n, to) - dot(e1.n, to));
       x = edges[0].x(); z = edges[0].z();
     } else {
-      x = lerp(zone.x0, zone.x1, r());
-      z = lerp(zone.z0, zone.z1, r());
+      const a = r() * Math.PI * 2, d = lerp(rMin, rMax, r());
+      x = P[0] + Math.sin(a) * d; z = P[2] - Math.cos(a) * d;
     }
+    if (x < A.x0 || x > A.x1 || z < A.z0 || z > A.z1) continue;
     const gnd = w.groundH(x, z);
     if (w.terrainH(x, z) < w.waterLevel + 0.5) continue;
     if (!w.roofAt(x, z) && w.slope(x, z) > 0.55) continue;
     if (insideSolid(w, x, gnd + 0.25, z)) continue;
     const eye = [x, w.toTrueY(x, gnd + 0.3, z), z];
     const dist = Math.hypot(P[0] - x, P[2] - z);
-    if (dist < 420 || dist > 2050) continue;
+    if (dist < rMin || dist > rMax) continue;
     const T = w.los(eye, P);
     if (T < 0.12) continue;
     const cover = w.coverAt(x, z);
     const elev = clamp((gnd - g.player.ground) / 150, -0.2, 0.35);
-    const score = T * 0.6 + cover * 1.1 + elev + r() * 0.35 - (dist > 1700 ? 0.25 : 0);
+    const score = T * 0.4 + cover * 0.8 + elev + r() * 0.9;
     const yaw = Math.atan2(P[0] - x, -(P[2] - z)) + gauss(r) * 0.1;
-    cands.push({ x, z, g: gnd, score, dist, yaw, T });
+    cands.push({ x, z, g: gnd, score, dist, yaw, T, az: Math.atan2(x - P[0], -(z - P[2])) });
   }
-  cands.sort((a, b) => b.score - a.score);
+  // se reparten: cada uno nuevo prefiere un rumbo distinto al de los ya elegidos
   const out = [];
-  for (const c of cands) {
-    if (out.length >= count) break;
-    if (out.some((o) => Math.hypot(o.x - c.x, o.z - c.z) < 170)) continue;
-    out.push(c);
+  while (out.length < count) {
+    let best = null, bs = -Infinity;
+    for (const c of cands) {
+      if (out.some((o) => Math.hypot(o.x - c.x, o.z - c.z) < 170)) continue;
+      let sep = Math.PI;
+      for (const o of out) {
+        const d = Math.abs(Math.atan2(Math.sin(c.az - o.az), Math.cos(c.az - o.az)));
+        sep = Math.min(sep, d);
+      }
+      const sc = c.score + (out.length ? Math.min(sep, 1.6) * 0.6 : 0);
+      if (sc > bs) { bs = sc; best = c; }
+    }
+    if (!best) break;
+    out.push(best);
   }
   return out;
 }

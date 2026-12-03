@@ -254,7 +254,7 @@ function matchWord(m) {
 export function nestInfo(G, sel, onConfirm) {
   const box = $('#nest-info');
   const intro = `<div class="stat-group"><span class="label">Cómo elegir</span>
-    <div class="note">Hacé clic en una parte verde de tu zona: desde ahí se ve la zona enemiga. Buscá también matas o rocas alrededor y terreno más alto detrás tuyo, así no quedás recortado contra el cielo. En la ciudad, subite a una azotea. Una vez instalado te podés reacomodar solo unos metros.</div></div>`;
+    <div class="note">Elegí cualquier punto del mapa: cuanto más verde, más se ve alrededor. Los tiradores enemigos quedan repartidos al azar en cualquier dirección, siempre a distancia de tiro (la franja roja). Buscá matas o rocas cerca y terreno más alto alrededor, así no quedás recortado contra el cielo. En la ciudad, subite a una azotea. Una vez instalado girás los 360°, pero te podés reacomodar solo unos metros.</div></div>`;
   if (!sel) { box.innerHTML = intro; return; }
   if (!sel.ok) { box.innerHTML = intro + `<div class="warn">${esc(sel.reason)}</div>`; return; }
   const pct = Math.round(sel.viewPct * 100);
@@ -262,14 +262,14 @@ export function nestInfo(G, sel, onConfirm) {
   const canGo = sel.viewPct > 0;
   box.innerHTML = intro + `<div class="stat-group"><span class="label">Este punto</span>
     <div class="stat"><span>Altura</span><span class="v">${fmtInt(sel.gnd)} m${sel.roof ? ' · azotea' : ''}</span></div>
-    <div class="stat"><span>Respecto de la zona enemiga</span><span class="v">${sel.elevAdv >= 0 ? '+' : ''}${fmtInt(sel.elevAdv)} m</span></div>
-    <div class="stat"><span>Vista de la zona enemiga</span><span class="v">${pct} %</span><div class="meter"><i style="width:${pct}%"></i></div></div>
+    <div class="stat"><span>Respecto del terreno alrededor</span><span class="v">${sel.elevAdv >= 0 ? '+' : ''}${fmtInt(sel.elevAdv)} m</span></div>
+    <div class="stat"><span>Vista alrededor, a distancia de tiro</span><span class="v">${pct} %</span><div class="meter"><i style="width:${pct}%"></i></div></div>
     <div class="stat"><span>Cobertura alrededor</span><span class="v ${coverW[1]}">${coverW[0]}</span><div class="meter"><i style="width:${Math.round(sel.cover * 100)}%"></i></div></div>
     <div class="stat"><span>Silueta contra el cielo</span><span class="v ${sel.skyline ? 'bad' : 'good'}">${sel.skyline ? 'Riesgo alto' : 'Riesgo bajo'}</span></div>
-    <div class="stat"><span>Hasta el borde enemigo</span><span class="v">${fmtInt(sel.nearest)} m</span></div>
+    <div class="stat"><span>Tiradores entre</span><span class="v">${fmtInt(sel.rMin)} y ${fmtInt(sel.rMax)} m</span></div>
   </div>
-  ${sel.snapped ? '<div class="note">En la azotea te acostás contra el pretil que mira al enemigo.</div>' : ''}
-  ${!canGo ? '<div class="warn">Desde acá no ves la zona enemiga. Probá en una parte verde del mapa.</div>' : sel.viewPct < 0.1 ? '<div class="note">Ves poco de la zona enemiga: puede que algún tirador no tenga cómo verte, y vos tampoco a él.</div>' : ''}
+  ${sel.snapped ? '<div class="note">En la azotea te acostás contra el pretil más cercano a donde hiciste clic. El pretil es bajo: ves por encima hacia todos lados.</div>' : ''}
+  ${!canGo ? '<div class="warn">Desde acá no se ve nada a distancia de tiro. Probá en una parte verde del mapa.</div>' : sel.viewPct < 0.1 ? '<div class="note">Ves poco alrededor: puede que algún tirador no tenga cómo verte, y vos tampoco a él.</div>' : ''}
   <button class="btn primary" id="nest-go" ${canGo ? '' : 'disabled'}>Instalar el nido acá</button>`;
   const go = $('#nest-go');
   if (go) go.onclick = () => onConfirm(sel);

@@ -15,9 +15,8 @@ const OFFS = [
 
 // Busca un nido con vista limpia a tres placas de acero (300, 600 y 900 m).
 export function findTutorialLayout(world) {
-  const zn = world.playerZone;
   for (let tries = 0; tries < 500; tries++) {
-    const x = lerp(-420, 420, Math.random()), z = lerp(zn.z0 + 120, zn.z0 + 440, Math.random());
+    const x = lerp(-420, 420, Math.random()), z = lerp(450, 770, Math.random());
     if (world.roofAt(x, z) || world.terrainH(x, z) < world.waterLevel + 0.5 || world.slope(x, z) > 0.35) continue;
     const gnd = world.groundH(x, z);
     const yaw = Math.atan2(0 - x, -(-680 - z));
