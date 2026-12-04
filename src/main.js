@@ -1466,8 +1466,17 @@ function render() {
   drawOverlay();
 }
 
+// Música de la presentación: en el menú, la armería y el informe del nido. Se apaga al entrar a la misión.
+let musicOn = store.get('nido-music', true);
+const musicLabel = () => { $('#m-music').textContent = `Música: ${musicOn ? 'sí' : 'no'}`; };
+musicLabel();
+$('#m-music').onclick = () => { musicOn = !musicOn; store.set('nido-music', musicOn); musicLabel(); };
+// el navegador solo deja sonar después del primer clic o tecla
+for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => { if (G.phase !== 'play') G.sound.start(); }, { capture: true });
+
 function frame(now) {
   requestAnimationFrame(frame);
+  G.sound.music(musicOn && G.phase !== 'play' && G.phase !== 'end');
   const dt = Math.min(G.dtMax || 0.05, (now - last) / 1000);
   last = now;
   if (G.phase === 'play' && !G.paused) update(dt);

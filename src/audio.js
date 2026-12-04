@@ -1,4 +1,6 @@
 // Sonido sintetizado con Web Audio (sin archivos).
+import { Music } from './music.js';
+
 export class Sound {
   constructor() {
     this.ctx = null;
@@ -7,6 +9,14 @@ export class Sound {
     this.windGain = null;
     this.muted = false;
     this.volume = 1;
+    this.tune = new Music(this);
+  }
+
+  // Música de la presentación: suena solo si want es true y ya hubo un clic (el navegador lo exige).
+  music(want) {
+    if (!this.ctx) return;
+    if (want && !this.tune.on) this.tune.start();
+    else if (!want && this.tune.on) this.tune.stop();
   }
 
   start() {
