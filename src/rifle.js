@@ -68,7 +68,7 @@ export function rifleStats(buildIn, atm) {
     signature: muzzle.signature,
     dust: muzzle.dust,
     glint: scope.glint * kf.glint,
-    boltTime: plat.action === 'semi' ? 0.45 : 1.35,
+    boltTime: plat.action === 'semi' ? 0.4 : 1.05,
     mag: plat.mag,
   };
 }

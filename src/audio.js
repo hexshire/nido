@@ -6,6 +6,7 @@ export class Sound {
     this.noise = null;
     this.windGain = null;
     this.muted = false;
+    this.volume = 1;
   }
 
   start() {
@@ -22,7 +23,7 @@ export class Sound {
     }
     const ctx = this.ctx;
     this.master = ctx.createGain();
-    this.master.gain.value = 0.8;
+    this.master.gain.value = this.muted ? 0 : 0.8 * this.volume;
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -14;
     comp.ratio.value = 6;
@@ -83,44 +84,52 @@ export class Sound {
   }
 
   // Disparo propio. sound: 1 normal, 0.3 con supresor, 1.3 con freno.
+  // Es un golpe grave y corto: sin el chasquido agudo de ruido blanco, que cansa el oído.
   shot(sound = 1, big = 1) {
     const sup = sound < 0.5;
-    this._burst({ dur: 0.08, gain: sup ? 0.5 : 1.6 * sound, type: 'highpass', freq: sup ? 1800 : 900, attack: 0.001, decay: sup ? 0.05 : 0.07 });
-    this._burst({ dur: sup ? 0.25 : 0.9, gain: (sup ? 0.35 : 1.4) * sound * big, type: 'lowpass', freq: sup ? 900 : 2200, freqEnd: 140, attack: 0.002, decay: sup ? 0.22 : 0.8 });
-    if (!sup) this._burst({ when: 0.05, dur: 1.6, gain: 0.25 * big, type: 'lowpass', freq: 400, freqEnd: 80, attack: 0.05, decay: 1.4 });
+    const lvl = sup ? 0.28 : 0.6 * Math.min(1.2, sound);
+    this._tone({ freq: (sup ? 150 : 115) / big, freqEnd: 42, dur: sup ? 0.12 : 0.24, gain: lvl * 0.9, type: 'sine' });
+    this._burst({ dur: sup ? 0.18 : 0.5, gain: lvl * (sup ? 0.5 : 0.9) * big, type: 'lowpass', freq: sup ? 700 : 1500, freqEnd: 160, attack: 0.003, decay: sup ? 0.15 : 0.42 });
+    this._burst({ dur: 0.05, gain: lvl * (sup ? 0.25 : 0.4), type: 'bandpass', freq: sup ? 1400 : 1100, q: 0.8, attack: 0.001, decay: 0.035 });
+    if (!sup) this._burst({ when: 0.06, dur: 1.1, gain: 0.12 * big, type: 'lowpass', freq: 320, freqEnd: 90, attack: 0.06, decay: 0.95 });
   }
 
   // Estampido lejano (llega a la velocidad del sonido).
   thump(when, dist, suppressed = false) {
     const k = Math.min(1, 900 / Math.max(200, dist));
-    this._burst({ when, dur: 1.2, gain: (suppressed ? 0.12 : 0.7) * k, type: 'lowpass', freq: suppressed ? 500 : 320, freqEnd: 70, attack: 0.01, decay: 1.0 });
+    this._burst({ when, dur: 1.2, gain: (suppressed ? 0.1 : 0.5) * k, type: 'lowpass', freq: suppressed ? 500 : 320, freqEnd: 70, attack: 0.01, decay: 1.0 });
   }
 
-  // Chasquido supersónico de una bala que pasa cerca.
+  // Chasquido supersónico de una bala que pasa cerca: seco, pero sin pitido.
   crack(when, intensity = 1) {
-    this._burst({ when, dur: 0.05, gain: 1.4 * intensity, type: 'highpass', freq: 2500, attack: 0.0005, decay: 0.03 });
-    this._tone({ when, freq: 2600, freqEnd: 900, dur: 0.04, gain: 0.25 * intensity, type: 'square' });
+    this._burst({ when, dur: 0.05, gain: 0.7 * intensity, type: 'bandpass', freq: 1900, q: 0.9, attack: 0.0008, decay: 0.03 });
+    this._tone({ when, freq: 1500, freqEnd: 600, dur: 0.035, gain: 0.07 * intensity, type: 'triangle' });
   }
 
   impact(when, kind = 'ground', near = 1) {
-    if (kind === 'metal') this._tone({ when, freq: 1700 + Math.random() * 600, freqEnd: 1200, dur: 0.25, gain: 0.25 * near, type: 'triangle' });
+    if (kind === 'metal') this._tone({ when, freq: 1500 + Math.random() * 400, freqEnd: 1100, dur: 0.22, gain: 0.14 * near, type: 'triangle' });
     else if (kind === 'rock' || kind === 'concrete') {
-      this._tone({ when, freq: 2200, freqEnd: 700, dur: 0.08, gain: 0.12 * near, type: 'triangle' });
-      this._burst({ when, dur: 0.15, gain: 0.5 * near, type: 'bandpass', freq: 1400, attack: 0.001, decay: 0.12 });
-    } else if (kind === 'water') this._burst({ when, dur: 0.4, gain: 0.5 * near, type: 'bandpass', freq: 900, freqEnd: 300, attack: 0.005, decay: 0.35 });
-    else if (kind === 'hit') this._burst({ when, dur: 0.12, gain: 0.5 * near, type: 'lowpass', freq: 600, attack: 0.001, decay: 0.1 });
-    else this._burst({ when, dur: 0.25, gain: 0.6 * near, type: 'lowpass', freq: 700, freqEnd: 200, attack: 0.002, decay: 0.2 });
+      this._tone({ when, freq: 1600, freqEnd: 600, dur: 0.07, gain: 0.07 * near, type: 'triangle' });
+      this._burst({ when, dur: 0.15, gain: 0.4 * near, type: 'bandpass', freq: 1200, attack: 0.001, decay: 0.12 });
+    } else if (kind === 'water') this._burst({ when, dur: 0.4, gain: 0.4 * near, type: 'bandpass', freq: 900, freqEnd: 300, attack: 0.005, decay: 0.35 });
+    else if (kind === 'hit') this._burst({ when, dur: 0.12, gain: 0.4 * near, type: 'lowpass', freq: 600, attack: 0.001, decay: 0.1 });
+    else this._burst({ when, dur: 0.25, gain: 0.5 * near, type: 'lowpass', freq: 700, freqEnd: 200, attack: 0.002, decay: 0.2 });
   }
 
-  click() { this._tone({ freq: 3200, dur: 0.012, gain: 0.08, type: 'square' }); }
-  dry() { this._tone({ freq: 900, dur: 0.03, gain: 0.15, type: 'square' }); }
-  bolt(semi = false) {
-    if (semi) { this._tone({ when: 0.05, freq: 600, dur: 0.04, gain: 0.12, type: 'square' }); return; }
-    this._tone({ when: 0.15, freq: 500, dur: 0.05, gain: 0.18, type: 'square' });
-    this._tone({ when: 0.45, freq: 380, dur: 0.06, gain: 0.18, type: 'square' });
-    this._tone({ when: 0.75, freq: 700, dur: 0.04, gain: 0.15, type: 'square' });
+  // Golpecito mecánico (ruido filtrado, no un pitido).
+  _clack(when, freq, gain = 0.2) {
+    this._burst({ when, dur: 0.04, gain, type: 'bandpass', freq, q: 2.2, attack: 0.001, decay: 0.03 });
   }
-  beep() { this._tone({ freq: 1800, dur: 0.06, gain: 0.08, type: 'sine' }); }
+  click() { this._clack(0, 2400, 0.12); }
+  dry() { this._clack(0, 900, 0.3); }
+  bolt(semi = false) {
+    if (semi) { this._clack(0.05, 1000, 0.22); return; }
+    this._clack(0.14, 1300, 0.22); // levantar la manija
+    this._clack(0.36, 800, 0.26); // atrás
+    this._clack(0.6, 1000, 0.26); // adelante
+    this._clack(0.72, 1500, 0.18); // bajar la manija
+  }
+  beep() { this._tone({ freq: 1300, dur: 0.06, gain: 0.05, type: 'sine' }); }
 
   setWind(speed) {
     if (!this.ctx || !this.windGain) return;
@@ -131,7 +140,16 @@ export class Sound {
 
   toggleMute() {
     this.muted = !this.muted;
-    if (this.master) this.master.gain.value = this.muted ? 0 : 0.8;
+    this._apply();
     return this.muted;
+  }
+
+  setVolume(v) {
+    this.volume = Math.max(0, Math.min(1, v));
+    this._apply();
+  }
+
+  _apply() {
+    if (this.master) this.master.gain.setTargetAtTime(this.muted ? 0 : 0.8 * this.volume, this.ctx.currentTime, 0.03);
   }
 }

@@ -339,7 +339,7 @@ class Player {
     const bump = Math.exp(-(beat % 1) * 10) * 0.35;
     this.sway[0] = amp * (0.65 * Math.sin(t * 0.71 + 1.3) + 0.35 * Math.sin(t * 1.93));
     this.sway[1] = amp * (0.6 * Math.sin(t * 0.89) + 0.4 * Math.sin(t * 2.41 + 0.5) + bump) + (this.hold ? 0 : amp * 1.3 * Math.sin(t * Math.PI * 2 * 0.23));
-    const k = Math.exp(-dt * 5.5);
+    const k = Math.exp(-dt * 13); // la mira vuelve a su lugar en unas 4 décimas
     this.recoil[0] *= k;
     this.recoil[1] *= k;
     if (this.shake > 0) this.shake = Math.max(0, this.shake - dt);
@@ -727,6 +727,18 @@ $('#p-gfx').onclick = () => {
   resize();
   gfxLabel();
 };
+const VOLS = [1, 0.7, 0.4, 0.2];
+let volume = store.get('nido-volume', 1);
+const volLabel = () => { $('#p-vol').textContent = `Volumen: ${Math.round(volume * 100)} %`; };
+G.sound.setVolume(volume);
+volLabel();
+$('#p-vol').onclick = () => {
+  volume = VOLS[(VOLS.indexOf(volume) + 1) % VOLS.length] ?? 1;
+  store.set('nido-volume', volume);
+  G.sound.setVolume(volume);
+  volLabel();
+  G.sound.click();
+};
 $('#p-mute').onclick = () => { const m = G.sound.toggleMute(); $('#p-mute').textContent = `Sonido: ${m ? 'no' : 'sí'}`; };
 $('#p-nest').onclick = () => { G.paused = false; openNest(); };
 $('#p-menu').onclick = () => { G.paused = false; cleanupMission(); G.tutorialMode = false; UI.show('menu'); };
@@ -782,7 +794,7 @@ function fire() {
   G.shotsSinceKill = (G.shotsSinceKill || 0) + 1;
   P.recoil[1] += st.kickMil * (0.9 + 0.2 * G.rand());
   P.recoil[0] += gauss(G.rand) * st.kickMil * 0.25;
-  P.shake = Math.min(0.35, 0.08 + st.kickMil * 0.03);
+  P.shake = Math.min(0.16, 0.05 + st.kickMil * 0.012);
   P.bolt = st.boltTime;
   G.sound.shot(st.muzzle.sound, st.bullet.grains > 400 ? 1.4 : 1);
   G.sound.bolt(st.plat.action === 'semi');
@@ -1222,8 +1234,10 @@ function updateCamera() {
   else if (P.view === 'bino') fov = fovFor(BINO_FOV);
   if (Math.abs(camera.fov - fov) > 1e-6) { camera.fov = fov; camera.updateProjectionMatrix(); }
   let jx = 0, jy = 0;
-  if (P.bolt > 0 && G.stats.plat.action === 'bolt' && P.bolt < G.stats.boltTime - 0.25) {
-    jx = Math.sin(G.time * 31) * 0.6; jy = Math.cos(G.time * 27) * 0.5;
+  if (P.bolt > 0 && G.stats.plat.action === 'bolt' && P.bolt < G.stats.boltTime - 0.2) {
+    // accionar el cerrojo mueve apenas la mira, en un vaivén suave (sin temblor)
+    const ph = 1 - P.bolt / (G.stats.boltTime - 0.2), env = Math.sin(ph * Math.PI);
+    jx = Math.sin(ph * Math.PI * 2) * 0.2 * env; jy = -0.28 * env;
   }
   camera.rotation.y = -(P.yaw + (P.sway[0] + P.recoil[0] + jx) * MIL);
   camera.rotation.x = P.pitch + (P.sway[1] + P.recoil[1] + jy) * MIL;
