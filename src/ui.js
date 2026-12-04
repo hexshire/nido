@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { BIOMES, TIMES, DIFFICULTIES, PLATFORMS, BULLETS, STOCKS, BIPODS, MUZZLES, SCOPES, RAILS, KILLFLASH, LRFS, CAMOS, byId } from './data.js';
 import { rifleStats, buildRifleModel, normalizeBuild } from './rifle.js';
 import { studioEnvironment } from './riflemodel.js';
+import { fmtFreq } from './team.js';
 import * as B from './ballistics.js';
 import { perlin2, fbm } from './noise.js';
 
@@ -62,7 +63,7 @@ export function initMenu(G, onNext) {
       s.biome === b.id, () => { s.biome = b.id; G.saveSettings(); render(); })));
     fill('#opt-time', Object.values(TIMES).map((t) => optButton(`<b>${esc(t.name)}</b><small>${esc(t.note)}</small>`, s.time === t.id, () => { s.time = t.id; G.saveSettings(); render(); })));
     fill('#opt-diff', Object.values(DIFFICULTIES).map((d) => optButton(`<b>${esc(d.name)}</b><small>${esc(d.note)}</small>`, s.diff === d.id, () => { s.diff = d.id; G.saveSettings(); render(); })));
-    fill('#opt-enemies', [1, 2, 3].map((n) => optButton(`<b>${n} ${n === 1 ? 'tirador' : 'tiradores'}</b><small>${n === 1 ? 'Duelo uno contra uno.' : n === 2 ? 'Se cubren entre ellos.' : 'Cada disparo tuyo alerta a los demás.'}</small>`, s.enemies === n, () => { s.enemies = n; G.saveSettings(); render(); })));
+    fill('#opt-enemies', [1, 2, 3].map((n) => optButton(`<b>${n} contra ${n}</b><small>${n === 1 ? 'Duelo: vos solo contra un tirador.' : n === 2 ? 'Vos y un compañero por radio contra dos.' : 'Vos y dos compañeros por radio contra tres.'}</small>`, s.enemies === n, () => { s.enemies = n; G.saveSettings(); render(); })));
   };
   render();
   $('#go-armory').onclick = onNext;
@@ -290,6 +291,7 @@ export function log(msg, kind = '') {
   setTimeout(() => el.remove(), kind === 'warn' ? 7700 : 5900);
 }
 
+const clamp01 = (v) => Math.max(0, Math.min(1, v));
 const CLOCK = ['', 'de la 1', 'de las 2', 'de las 3', 'de las 4', 'de las 5', 'de las 6', 'de las 7', 'de las 8', 'de las 9', 'de las 10', 'de las 11', 'de las 12'];
 export function updateHud(G) {
   const P = G.player, st = G.stats;
@@ -310,10 +312,28 @@ export function updateHud(G) {
   const t = Math.floor(G.time);
   const plates = G.extraTargets.filter((p) => p.hits > 0).length;
   $('#mission').innerHTML = `<div class="t">${G.tutorial ? 'Escuela de tiro' : 'Misión'}</div>
-    <div>${G.tutorial ? `<span class="k">Placas</span> ${plates} de 3 con impacto` : `<span class="k">Tiradores</span> ${alive} de ${G.enemies.length} activos`}</div>
+    <div>${G.tutorial ? `<span class="k">Placas</span> ${plates} de 3 con impacto` : `<span class="k">Enemigos</span> ${alive} de ${G.enemies.length} activos${G.allies.length ? `</div><div><span class="k">Tu equipo</span> ${1 + G.allies.filter((a) => !a.dead).length} de ${1 + G.allies.length}` : ''}`}</div>
     <div><span class="k">Tiempo</span> ${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}</div>
     <div><span class="k">Disparos</span> ${G.score.shots} · <span class="k">impactos</span> ${G.score.hits}</div>
-    ${G.pins.length ? `<div class="k" style="margin-top:5px">Blancos marcados</div>${G.pins.map((m) => `<div${m.n === G.pinSel ? ' class="pin-sel"' : ''}><b>${m.n}</b> · ${m.dist ? fmtInt(m.dist) + ' m' : 'sin medir'} · ${fmtInt(deg(m.az))}°</div>`).join('')}` : G.tutorial ? '' : '<div class="k" style="margin-top:5px">T: marcar un blanco</div>'}`;
+    ${G.pins.length ? `<div class="k" style="margin-top:5px">Blancos marcados</div>${G.pins.map((m) => `<div class="${m.n === G.pinSel ? 'pin-sel' : ''}${m.radio ? ' pin-radio' : ''}"><b>${m.n}</b> · ${m.dist ? fmtInt(m.dist) + ' m' : 'sin medir'} · ${fmtInt(deg(m.az))}°${m.radio ? ' · radio' : ''}</div>`).join('')}` : G.tutorial ? '' : '<div class="k" style="margin-top:5px">T: marcar un blanco</div>'}`;
+  const radioEl = $('#radio');
+  const R = G.team && G.team.radio;
+  radioEl.hidden = !R;
+  if (R) {
+    const pe = P.eyeTrue();
+    const seg = Math.round(clamp01(R.signal) * 12);
+    const where = R.onTeam ? '<span class="r-team">tu equipo</span>' : R.enemyKnown != null && R.onEnemy ? '<span class="r-enemy">enemigo</span>' : '<span class="k">buscando</span>';
+    const mates = G.allies.map((a) => `<div><span class="r-team">${esc(a.name)}</span> ${a.dead ? '<span class="bad">no responde</span>' : `${fmtInt(Math.hypot(a.x - pe[0], a.z - pe[2]))} m · rumbo ${fmtInt(deg(Math.atan2(a.x - pe[0], -(a.z - pe[2]))))}°`}</div>`).join('');
+    const cls = { team: 'r-team', enemy: 'r-enemy', sys: 'k', otro: 'k' };
+    const lines = R.log.slice(-3).map((m) => `<div class="r-msg ${cls[m.side]}">${m.side === 'enemy' ? '▸ ' : ''}${esc(m.text)}</div>`).join('');
+    const live = R.rx ? `<div class="r-msg ${cls[R.rx.side]}">${R.rx.side === 'enemy' ? '▸ ' : ''}${esc(R.rx.got.trim())}▌</div>` : '';
+    radioEl.innerHTML = `<div class="t">Radio</div>
+      <div><span class="r-freq">${fmtFreq(R.freq)}</span> MHz · ${where}</div>
+      <div><span class="k">Señal</span> <span class="r-sig">${'▮'.repeat(seg)}<i>${'▮'.repeat(12 - seg)}</i></span></div>
+      ${mates}
+      <div class="r-log">${lines}${live}</div>
+      <div class="k r-keys">F / G: sintonizar · V: ${R.onTeam ? (R.enemyKnown != null ? 'ir a la enemiga' : 'frecuencia del equipo') : 'volver al equipo'}</div>`;
+  }
   const unit = st.scope.unit;
   const show = (mil) => unit === 'mil' ? `${fmt(Math.abs(mil), 1)} MIL` : `${fmt(Math.abs(mil) / B.MOA_IN_MIL, 2)} MOA`;
   const clicks = (mil) => Math.round(Math.abs(mil) / (unit === 'mil' ? st.scope.click : st.scope.click * B.MOA_IN_MIL));
@@ -391,13 +411,24 @@ export function drawCompass(G) {
     x.fillStyle = '#e3a649';
     x.beginPath(); x.moveTo(px, 3 * dpr); x.lineTo(px + 4 * dpr, 9 * dpr); x.lineTo(px, 15 * dpr); x.lineTo(px - 4 * dpr, 9 * dpr); x.fill();
   }
+  // compañeros (cuadrado azul)
+  if (G.player) {
+    const pe = G.player.eyeTrue();
+    for (const a of G.allies) {
+      if (a.dead) continue;
+      const px = toX(Math.atan2(a.x - pe[0], -(a.z - pe[2])));
+      if (px < 0 || px > W) continue;
+      x.fillStyle = '#6fb6ff';
+      x.fillRect(px - 5 * dpr, 3 * dpr, 10 * dpr, 10 * dpr);
+    }
+  }
   // blancos marcados (con su número)
   x.font = `700 ${10 * dpr}px "IBM Plex Mono", monospace`;
   for (const m of G.pins) {
     const px = toX(m.az);
     if (px < 0 || px > W) continue;
     const sel = m.n === G.pinSel;
-    x.fillStyle = sel ? '#ffd98a' : '#e3a649';
+    x.fillStyle = m.radio ? (sel ? '#c9ecff' : '#7cc7ee') : sel ? '#ffd98a' : '#e3a649';
     x.beginPath(); x.arc(px, 8 * dpr, 7 * dpr, 0, 6.283); x.fill();
     x.fillStyle = '#14160f';
     x.fillText(String(m.n), px, 11.5 * dpr);
@@ -464,6 +495,8 @@ export function helpHTML() {
     <kbd>B</kbd><span>Binoculares</span>
     <kbd>T</kbd><span>Marcar un blanco (otra vez sobre la marca: la borra)</span>
     <kbd>1 … 9</kbd><span>Ir a un blanco marcado: flecha hacia él y su distancia en la calculadora</span>
+    <kbd>F / G</kbd><span>Radio: bajar o subir la frecuencia (mantené apretado para barrer)</span>
+    <kbd>V</kbd><span>Radio: volver a tu equipo, o saltar a la frecuencia enemiga si ya la encontraste</span>
     <kbd>Tab</kbd><span>Calculadora (asistida) o tarjeta de datos (realista)</span>
     <kbd>W A S D</kbd><span>Reacomodarte dentro del nido (pocos metros)</span>
     <kbd>C</kbd><span>Acostado o sentado</span>
@@ -471,6 +504,7 @@ export function helpHTML() {
     <kbd>M</kbd><span>Sonido</span>
     <kbd>Esc</kbd><span>Pausa</span>
   </div>
+  <div class="note" style="margin-top:8px">La radio escucha una sola frecuencia a la vez. En la de tu equipo, tu compañero te canta rumbo y distancia de lo que ve, y eso queda marcado en celeste. Si barrés el dial, la barra de señal sube cerca de una emisora: la del enemigo te deja oír cuándo te vieron y desde qué rumbo, pero mientras tanto no escuchás a los tuyos.</div>
   <div class="note" style="margin-top:8px">Un estampido que llega después del chasquido te dice la distancia: cuanto más tiempo entre los dos, más lejos está el tirador. La franja roja en la brújula marca de dónde vino.</div>`;
 }
 
@@ -489,8 +523,13 @@ export function results(G, out, h) {
       <div><span class="label">Al primer disparo</span><b>${G.score.firstRound}</b></div>
     </div>
     <div class="stat-group"><span class="label">Tiradores enemigos</span>
-      ${G.enemies.map((e, i) => `<div class="stat"><span>#${i + 1} · ${esc(e.caliber)}${e.suppressed ? ' con supresor' : ''} · te disparó ${e.shots} ${e.shots === 1 ? 'vez' : 'veces'}</span><span class="v ${e.dead ? 'good' : 'bad'}">${fmtInt(e.dist0)} m · ${e.dead ? 'neutralizado' : 'sigue ahí'}</span></div>`).join('')}
+      ${G.enemies.map((e, i) => `<div class="stat"><span>#${i + 1} · ${esc(e.caliber)}${e.suppressed ? ' con supresor' : ''} · te disparó ${e.shots} ${e.shots === 1 ? 'vez' : 'veces'}${e.killedBy === 'ally' ? ' · lo abatió tu equipo' : ''}</span><span class="v ${e.dead ? 'good' : 'bad'}">${fmtInt(e.dist0)} m · ${e.dead ? 'neutralizado' : 'sigue ahí'}</span></div>`).join('')}
     </div>
+    ${G.allies.length ? `<div class="stat-group"><span class="label">Tu equipo</span>
+      ${G.allies.map((a) => `<div class="stat"><span>${esc(a.name)}</span><span class="v ${a.dead ? 'bad' : 'good'}">${a.dead ? 'cayó' : 'sigue en pie'}</span></div>`).join('')}
+      ${G.team ? `<div class="stat"><span>Bajas hechas por tus compañeros</span><span class="v">${G.team.kills.allies}</span></div>
+      <div class="stat"><span>Mensajes enemigos interceptados</span><span class="v">${G.team.radio.heard.enemy}${G.team.radio.enemyKnown != null ? ` · ${fmtFreq(G.team.radio.enemy)} MHz` : ' · no encontraste la frecuencia'}</span></div>` : ''}
+    </div>` : G.team ? `<div class="stat-group"><span class="label">Radio</span><div class="stat"><span>Mensajes enemigos interceptados</span><span class="v">${G.team.radio.heard.enemy}${G.team.radio.enemyKnown != null ? ` · ${fmtFreq(G.team.radio.enemy)} MHz` : ' · no encontraste la frecuencia'}</span></div></div>` : ''}
     <div class="row">
       <button class="btn primary" id="r-again">Otra vez, mismo nido</button>
       <button class="btn" id="r-nest">Sortear otro nido</button>

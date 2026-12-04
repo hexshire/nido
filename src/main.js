@@ -14,6 +14,7 @@ import * as UI from './ui.js';
 import { rng, gauss, clamp, smooth, lerp } from './noise.js';
 import { Tutorial, findTutorialLayout } from './tutorial.js';
 import { loadBiomeTextures } from './textures.js';
+import { Team, Ally, pickAllySpots } from './team.js';
 
 // El tutorial usa siempre las mismas condiciones y el rifle de fábrica.
 const TUT = { biome: 'desierto', time: 'manana', diff: 'asistida', enemies: 0 };
@@ -35,6 +36,8 @@ const G = {
   time: 0,
   paused: false,
   enemies: [],
+  allies: [],
+  team: null,
   shots: [],
   marks: [],
   pins: [],
@@ -510,7 +513,7 @@ async function openNest() {
   U.uInvTwoR.value = 0;
   UI.show('nest');
   const s = G.settings;
-  $('#nest-cond').textContent = `${G.biome.name} · ${G.tod.name} · ${G.diff.name} · ${s.enemies} ${s.enemies === 1 ? 'tirador' : 'tiradores'} · mapa de 2,4 km`;
+  $('#nest-cond').textContent = `${G.biome.name} · ${G.tod.name} · ${G.diff.name} · ${s.enemies} contra ${s.enemies} · mapa de 2,4 km`;
   if (!G.nestMap) {
     const old = $('#nest-canvas');
     const cv = old.cloneNode();
@@ -528,6 +531,9 @@ function cleanupMission() {
   G.extraTargets = [];
   for (const e of G.enemies) e.dispose();
   G.enemies = [];
+  for (const a of G.allies) a.dispose();
+  G.allies = [];
+  G.team = null;
   if (G.fx) G.fx.dispose();
   G.fx = null;
   if (G.motes) G.motes.dispose();
@@ -590,12 +596,16 @@ function placeNest(sel, layout = null, tries = 0) {
     UI.nestInfo(G, { ok: false, reason: 'No encontré posiciones enemigas con vista a tu nido. Volvé a intentar.' }, placeNest);
     return;
   }
-  for (const s of spots) w.clearLane(s.x, s.z, s.yaw, 6);
+  // tu equipo: tantos compañeros como para igualar al enemigo
+  const mates = layout ? [] : pickAllySpots(G, cfg().enemies - 1, spots);
+  for (const s of [...spots, ...mates]) w.clearLane(s.x, s.z, s.yaw, 6);
   w.addGrass([
     { x, z, radius: 34, count: 3400, shortR: 60, clear: 0.9, boost: 0.25 },
-    ...spots.map((s) => ({ x: s.x, z: s.z, radius: 9, count: 420, lane: s.yaw, laneLen: 5, clear: 0.6, boost: 0.5 })),
+    ...[...spots, ...mates].map((s) => ({ x: s.x, z: s.z, radius: 9, count: 420, lane: s.yaw, laneLen: 5, clear: 0.6, boost: 0.5 })),
   ]);
   G.enemies = spots.map((s, i) => new Enemy(G, s, i));
+  G.allies = mates.map((s, i) => new Ally(G, s, i));
+  G.team = layout ? null : new Team(G, G.allies);
   G.player.recomputeExposure();
   w.nearShadows(x, z);
 
@@ -626,6 +636,7 @@ function placeNest(sel, layout = null, tries = 0) {
   }
   const band = G.rangeBand();
   UI.log(`Nido instalado. ${spots.length} ${spots.length === 1 ? 'tirador enemigo' : 'tiradores enemigos'} alrededor tuyo, entre ${UI.fmtInt(band[0])} y ${UI.fmtInt(band[1])} m. Pueden estar en cualquier dirección. H: controles.`);
+  if (G.allies.length) UI.log(`Tenés ${G.allies.length === 1 ? 'un compañero' : `${G.allies.length} compañeros`} en la radio: te van a cantar lo que vean. Con F y G buscás la frecuencia enemiga.`);
   UI.log('Buscá primero y marcá cada blanco con T. Después pasás de uno a otro con las teclas 1 a 9, sin volver a buscar.');
   if (spots.length < G.settings.enemies) UI.log('Hay menos tiradores de los pedidos: no todos encontraron vista a tu nido.');
   if (G.player.skylineRisk) UI.log('Ojo: desde algún punto enemigo quedás recortado contra el cielo.', 'warn');
@@ -750,6 +761,41 @@ G.addShot = (shot, owner, enemy) => {
   G.shots.push({ shot, owner, enemy, tr, cracked: false, minE: owner === 'player' ? G.enemies.map(() => Infinity) : null });
 };
 
+// Un compañero disparó: se escucha su estampido, sin marca roja (es de los tuyos).
+G.onAllyShot = (a) => {
+  const pe = G.player.eyeTrue();
+  const dist = Math.hypot(a.x - pe[0], a.z - pe[2]);
+  G.sound.thump(dist / G.atm.c, dist, false);
+  G.events.push({ at: G.time + dist / G.atm.c, fn: () => UI.log(`Disparo de ${a.name}.`) });
+};
+// Cae un tirador enemigo (por vos o por un compañero).
+G.onEnemyDown = (e, by) => {
+  e.killedBy = by === 'player' ? 'player' : 'ally';
+  e.die();
+  dropPinsAt(e.x, e.z, e);
+  for (const o of G.enemies) if (!o.dead) { o.alert = 1; o.detect += 0.15; }
+  if (by !== 'player') UI.log(`${by.name} abatió a un tirador enemigo.`, 'ok');
+  if (G.enemies.every((o) => o.dead) && !G.ending) {
+    const mine = G.enemies.filter((o) => o.killedBy === 'player').length, n = G.enemies.length;
+    const who = mine === n ? `Neutralizaste ${n === 1 ? 'al tirador' : `a los ${n} tiradores`}.` : mine === 0 ? `Tu equipo neutralizó ${n === 1 ? 'al tirador' : `a los ${n} tiradores`}; vos no llegaste a abatir a ninguno.` : `Entre vos y tu equipo neutralizaron a los ${n} tiradores: ${mine} ${mine === 1 ? 'fue tuyo' : 'fueron tuyos'}.`;
+    G.ending = { at: G.time + 2.5, out: { win: true, text: `${who} El más lejano estaba a ${UI.fmtInt(Math.max(...G.enemies.map((o) => o.dist0)))} m.` } };
+  }
+};
+G.onAllyDown = (a) => { UI.log(`Perdiste a ${a.name}.`, 'warn'); };
+// Lo que te canta un compañero queda marcado como blanco (celeste), con su número.
+G.addRadioPin = (p, enemy, who) => {
+  const pe = G.player.eyeTrue();
+  const fields = { p, dist: Math.hypot(p[0] - pe[0], p[2] - pe[2]), az: Math.atan2(p[0] - pe[0], -(p[2] - pe[2])), incl: (Math.atan2(p[1] - pe[1], Math.hypot(p[0] - pe[0], p[2] - pe[2])) * 180) / Math.PI };
+  const old = G.pins.find((m) => m.radio && m.enemy === enemy);
+  if (old) { Object.assign(old, fields); return; }
+  if (G.pins.length >= 9) return;
+  let n = 1;
+  while (G.pins.some((m) => m.n === n)) n++;
+  G.pins.push({ n, radio: true, enemy, ...fields });
+  G.pins.sort((a, b) => a.n - b.n);
+  UI.log(`Blanco ${n} marcado por radio (${who}). Tecla ${n} para ir a él.`, 'ok');
+};
+
 G.onEnemyShot = (e, dist) => {
   const travel = dist / G.atm.c;
   G.sound.thump(travel, dist, e.suppressed);
@@ -844,7 +890,7 @@ function updateShots(dt) {
           const d = Math.hypot(b[0] - c[0], G.world.toSurfY(b[0], b[1], b[2]) - c[1], b[2] - c[2]);
           if (d < s.minE[idx]) s.minE[idx] = d;
         });
-        for (const tg of G.extraTargets) {
+        for (const tg of [...G.extraTargets, ...G.allies]) {
           const t = tg.hitTest(a, b, s);
           if (t != null && t < tHit) { tHit = t; target = tg; }
         }
@@ -904,9 +950,16 @@ function impact(s, p, hit, target) {
     };
     return;
   }
+  if (target && target.ally) {
+    target.die();
+    G.score.friendly = (G.score.friendly || 0) + 1;
+    G.fx.puff(p, { color: G.biome.dust, size: 0.9, life: 1.3, opacity: 0.6 });
+    UI.log(`Le pegaste a ${target.name}, tu compañero.`, 'warn');
+    if (G.team) G.team.radio.note(`${target.name} no responde.`);
+    return;
+  }
   if (target) {
     const e = target;
-    e.die();
     G.score.hits++;
     G.score.kills++;
     const dist = Math.hypot(e.x - pe[0], e.z - pe[2]);
@@ -916,11 +969,7 @@ function impact(s, p, hit, target) {
     G.sound.impact(dist / G.atm.c, 'hit', clamp(300 / dist, 0.15, 0.6));
     G.fx.puff(p, { color: G.biome.dust, size: 0.9, life: 1.3, opacity: 0.6 });
     UI.log(`Blanco neutralizado a ${UI.fmtInt(dist)} m.`, 'ok');
-    dropPinsAt(e.x, e.z);
-    for (const o of G.enemies) if (!o.dead) { o.alert = 1; o.detect += 0.15; }
-    if (G.enemies.every((o) => o.dead)) {
-      G.ending = { at: G.time + 2.5, out: { win: true, text: `Neutralizaste ${G.enemies.length === 1 ? 'al tirador' : `a los ${G.enemies.length} tiradores`}. El más lejano estaba a ${UI.fmtInt(Math.max(...G.enemies.map((o) => o.dist0)))} m.` } };
-    }
+    G.onEnemyDown(e, 'player');
     return;
   }
   const mat = hit ? hit.mat : 'ground';
@@ -955,7 +1004,7 @@ function rangeAlong(maxD) {
   const { o, d } = viewRay();
   let best = G.world.raycast(o, d, maxD);
   const far = [o[0] + d[0] * maxD, o[1] + d[1] * maxD, o[2] + d[2] * maxD];
-  for (const e of [...G.enemies, ...G.extraTargets]) {
+  for (const e of [...G.enemies, ...G.extraTargets, ...G.allies]) {
     const s = e.hitTest(o, far);
     if (s != null) {
       const dist = s * maxD;
@@ -1022,9 +1071,10 @@ function selectPin(n) {
   UI.log(G.diff.id === 'asistida' ? `Blanco ${n}: ${UI.fmtInt(m.dist)} m cargados en la calculadora (Tab). Seguí la flecha.` : `Blanco ${n}: ${UI.fmtInt(m.dist)} m. Seguí la flecha.`);
   if (G.calcOpen) G.calcSol = UI.renderCalc(G);
 }
-function dropPinsAt(x, z) {
+function dropPinsAt(x, z, enemy = null) {
   const o = G.player.eyeTrue();
   const gone = G.pins.filter((m) => {
+    if (m.radio) return m.enemy === enemy;
     if (m.dist) return Math.hypot(m.p[0] - x, m.p[2] - z) < 5;
     // marca sin distancia: cuenta si su dirección pasa a menos de 4 m del tirador
     const dx = m.p[0] - o[0], dz = m.p[2] - o[2], L = Math.hypot(dx, dz) || 1;
@@ -1074,7 +1124,7 @@ function applyCalc() {
 // ---------- entrada ----------
 const keys = new Set();
 G.keys = keys;
-const REPEATABLE = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyQ', 'KeyE', 'PageUp', 'PageDown']);
+const REPEATABLE = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyQ', 'KeyE', 'PageUp', 'PageDown', 'KeyF', 'KeyG']);
 addEventListener('keydown', (e) => {
   if (G.phase !== 'play' || G.ending) return;
   if (e.code === 'Tab') { e.preventDefault(); if (!G.paused) toggleCalc(); return; }
@@ -1098,6 +1148,9 @@ addEventListener('keydown', (e) => {
     case 'KeyE': P.focus = clamp(P.focus * 1.1, 50, 5000); break;
     case 'KeyL': laser(); break;
     case 'KeyT': mark(); break;
+    case 'KeyF': if (G.team) G.team.radio.tune(-1); break;
+    case 'KeyG': if (G.team) G.team.radio.tune(1); break;
+    case 'KeyV': if (G.team) G.team.radio.toggle(); break;
     case 'Digit1': case 'Digit2': case 'Digit3': case 'Digit4': case 'Digit5': case 'Digit6': case 'Digit7': case 'Digit8': case 'Digit9':
     case 'Numpad1': case 'Numpad2': case 'Numpad3': case 'Numpad4': case 'Numpad5': case 'Numpad6': case 'Numpad7': case 'Numpad8': case 'Numpad9':
       selectPin(+e.code.slice(-1)); break;
@@ -1204,9 +1257,11 @@ function update(dt) {
     thinkT -= 0.1;
     for (const e of G.enemies) e.think(0.1);
   }
+  if (G.team) G.team.update(dt);
   updateShots(dt);
   if (G.tutorial) G.tutorial.update(dt);
   for (const e of G.enemies) e.updateVisual(dt, camera);
+  for (const a of G.allies) a.updateVisual(dt);
   G.fx.update(dt);
   G.world.updateFlags(G.wind, G.time);
   for (let i = G.events.length - 1; i >= 0; i--) {
@@ -1312,6 +1367,23 @@ function drawOverlay() {
     const lab = m.label ?? (m.dist ? `${UI.fmtInt(m.dist)} m` : null);
     if (lab) { octx.fillStyle = '#e3a649'; octx.fillText(lab, x + s + 3, y + 4); }
   }
+  // compañeros: sabés dónde están por radio
+  for (const a of G.allies) {
+    if (a.dead) continue;
+    const e = a.eyeTrue();
+    v.set(e[0], e[1] + 0.5, e[2]).project(camera);
+    if (v.z > 1 || v.z < -1) continue;
+    const x = (v.x * 0.5 + 0.5) * W, y = (-v.y * 0.5 + 0.5) * H, k = W / innerWidth;
+    if (P.view !== 'eye' && Math.hypot(x - W / 2, y - H / 2) > radius - 12 * k) continue;
+    const pe = P.eyeTrue(), s = 4.5 * k;
+    const lab = `${a.name} · ${UI.fmtInt(Math.hypot(a.x - pe[0], a.z - pe[2]))} m`;
+    octx.lineWidth = 3.5 * k; octx.strokeStyle = 'rgba(10,12,10,0.8)';
+    octx.strokeRect(x - s, y - s, 2 * s, 2 * s);
+    octx.strokeText(lab, x + s + 4 * k, y + 4 * k);
+    octx.strokeStyle = '#8cc4ff'; octx.fillStyle = '#8cc4ff'; octx.lineWidth = 1.8 * k;
+    octx.strokeRect(x - s, y - s, 2 * s, 2 * s);
+    octx.fillText(lab, x + s + 4 * k, y + 4 * k);
+  }
   // blancos marcados: una punta arriba del punto (no lo tapa) o una flecha en el borde si quedó fuera de la vista
   if (!G.pins.length) return;
   const k = W / innerWidth;
@@ -1324,7 +1396,7 @@ function drawOverlay() {
     octx.lineWidth = 3.5 * k; octx.strokeStyle = 'rgba(10,12,10,0.85)'; octx.strokeText(s, x, y);
     octx.fillStyle = col; octx.fillText(s, x, y);
   };
-  const col = (m) => (m.n === G.pinSel ? '#ffd98a' : '#e3a649');
+  const col = (m) => (m.radio ? (m.n === G.pinSel ? '#c9ecff' : '#7cc7ee') : m.n === G.pinSel ? '#ffd98a' : '#e3a649');
   const label = (m) => (m.dist ? `${m.n} · ${UI.fmtInt(m.dist)} m` : String(m.n));
   const paint = (m, fill) => {
     const lw = (fill ? 2.4 : 1.8) * k;
@@ -1420,4 +1492,5 @@ G.debug = {
     P.pitch = Math.atan2(G.world.toTrueY(c[0], c[1], c[2]) - pe[1], Math.hypot(c[0] - pe[0], c[2] - pe[2]));
   },
   goArmory, openNest, startTutorial, dropPinsAt, armory,
+  team: () => G.team,
 };

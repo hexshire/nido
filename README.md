@@ -16,6 +16,15 @@ Si es tu primera vez, empezá por la **Escuela de tiro** (botón en el menú): u
 4. Buscás a los tiradores con los binoculares y marcás cada uno con **T**. Quedan numerados, con su distancia y una flecha que te lleva de vuelta, así el primer disparo no te obliga a buscar de nuevo al resto.
 5. Una vez instalado girás los 360°, pero te podés reacomodar solo unos 3 metros. Moverte, disparar sin supresor o que brille tu mira ayuda a que te encuentren.
 
+## Equipos y radio
+
+Se juega 1 contra 1, 2 contra 2 o 3 contra 3. Tus compañeros son tiradores con IA en sus propios nidos.
+
+- Por radio sabés siempre dónde está cada compañero (distancia y rumbo).
+- Cuando un compañero ve a un enemigo te canta rumbo y distancia desde tu posición, y queda marcado en celeste.
+- Cada equipo habla en su frecuencia. La tuya la conocés; la del enemigo hay que encontrarla barriendo el dial y mirando la barra de señal.
+- Si interceptás al enemigo te enterás de cuándo te vieron, desde qué rumbo y cuándo van a tirar. Pero la radio escucha una sola frecuencia a la vez: mientras tanto no oís a los tuyos.
+
 ## Balística
 
 La bala se simula paso a paso con datos reales:
@@ -46,6 +55,8 @@ En dificultad asistida tenés una calculadora balística. En realista, una tarje
 | L | Telémetro láser |
 | B | Binoculares |
 | T | Marcar un blanco (otra vez sobre la marca: la borra) |
+| F / G | Radio: bajar o subir la frecuencia |
+| V | Radio: volver a tu equipo o saltar a la frecuencia enemiga encontrada |
 | 1 a 9 | Ir a un blanco marcado |
 | Tab | Calculadora o tarjeta de datos |
 | W A S D | Reacomodarte en el nido |

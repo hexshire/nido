@@ -117,6 +117,17 @@ legend { padding: 0 6px; }
 .panel .k { color: var(--dust); }
 #kestrel { top: max(12px, env(safe-area-inset-top, 0px)); left: max(12px, env(safe-area-inset-left, 0px)); width: 238px; }
 .pin-sel { color: #ffd98a; }
+.pin-radio { color: #7cc7ee; }
+.pin-radio.pin-sel { color: #c9ecff; }
+#radio { top: calc(max(12px, env(safe-area-inset-top, 0px)) + 178px); left: max(12px, env(safe-area-inset-left, 0px)); width: 290px; }
+#radio .r-freq { font-size: 17px; font-weight: 700; color: #f3e6c4; letter-spacing: 0.04em; }
+#radio .r-team { color: #8cc4ff; }
+#radio .r-enemy { color: #ff9c8a; }
+#radio .r-sig { color: #9fe08a; letter-spacing: -1px; }
+#radio .r-sig i { font-style: normal; color: rgba(120, 124, 116, 0.45); }
+#radio .r-log { margin-top: 5px; border-top: 1px solid rgba(80, 84, 76, 0.6); padding-top: 4px; min-height: 18px; }
+#radio .r-msg { line-height: 1.35; margin-bottom: 3px; overflow-wrap: anywhere; }
+#radio .r-keys { margin-top: 3px; font-size: 11px; }
 #mission { top: max(12px, env(safe-area-inset-top, 0px)); right: max(12px, env(safe-area-inset-right, 0px)); width: 200px; }
 #optic { bottom: 14px; left: max(12px, env(safe-area-inset-left, 0px)); width: 252px; }
 #state { bottom: 14px; right: max(12px, env(safe-area-inset-right, 0px)); width: 220px; }
@@ -167,6 +178,7 @@ legend { padding: 0 6px; }
   <canvas id="compass"></canvas>
   <div id="kestrel" class="panel"></div>
   <div id="mission" class="panel"></div>
+  <div id="radio" class="panel" hidden></div>
   <div id="optic" class="panel"></div>
   <div id="state" class="panel"></div>
   <div id="log"></div>
@@ -187,7 +199,7 @@ legend { padding: 0 6px; }
       <fieldset id="opt-biome"><legend class="label">Terreno</legend></fieldset>
       <fieldset id="opt-time"><legend class="label">Hora</legend></fieldset>
       <fieldset id="opt-diff"><legend class="label">Dificultad</legend></fieldset>
-      <fieldset id="opt-enemies"><legend class="label">Tiradores enemigos</legend></fieldset>
+      <fieldset id="opt-enemies"><legend class="label">Equipos</legend></fieldset>
     </div>
     <div class="menu-actions">
       <button class="btn primary" id="go-armory">Armería →</button>

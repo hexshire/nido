@@ -129,6 +129,9 @@ export class Sound {
     this._clack(0.6, 1000, 0.26); // adelante
     this._clack(0.72, 1500, 0.18); // bajar la manija
   }
+  // Radio: clic del dial y apertura suave del silenciador de ruido.
+  radioTick() { this._clack(0, 1700, 0.05); }
+  radioOpen() { this._tone({ freq: 620, freqEnd: 760, dur: 0.07, gain: 0.04, type: 'sine' }); }
   beep() { this._tone({ freq: 1300, dur: 0.06, gain: 0.05, type: 'sine' }); }
 
   setWind(speed) {
